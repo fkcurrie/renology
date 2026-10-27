@@ -6,11 +6,14 @@ Wants=bluetooth.target
 [Service]
 Type=simple
 WorkingDirectory=%h/Projects/renology
+Environment="GOMEMLIMIT=256MiB"
 EnvironmentFile=-%h/.config/renology/renology.env
 ExecStart=%h/Projects/renology/renology -mac 60:98:66:F9:84:D6 -interval 15 -out ./data -http :8080
 Restart=always
 RestartSec=5
 Nice=10
+MemoryHigh=320M
+MemoryMax=384M
 
 [Install]
 WantedBy=default.target
