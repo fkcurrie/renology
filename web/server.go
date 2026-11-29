@@ -124,13 +124,33 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 	fileServer := http.FileServer(http.FS(staticSubFS))
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		// Set caching headers for static assets
-		if strings.HasSuffix(r.URL.Path, ".css") {
-			w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		// Set caching and MIME headers for PWA and static assets
+		switch r.URL.Path {
+		case "/manifest.json":
+			w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
-		} else if strings.HasSuffix(r.URL.Path, ".js") {
+			if origin := r.Header.Get("Origin"); origin != "" {
+				if u, err := url.Parse(origin); err == nil && strings.EqualFold(u.Host, r.Host) {
+					w.Header().Set("Access-Control-Allow-Origin", origin)
+					w.Header().Set("Access-Control-Allow-Credentials", "true")
+					w.Header().Set("Vary", "Origin")
+				}
+			}
+		case "/sw.js":
 			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+			w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+			w.Header().Set("Service-Worker-Allowed", "/")
+		case "/icon-192.png", "/icon-512.png":
+			w.Header().Set("Content-Type", "image/png")
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+		default:
+			if strings.HasSuffix(r.URL.Path, ".css") {
+				w.Header().Set("Content-Type", "text/css; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+			} else if strings.HasSuffix(r.URL.Path, ".js") {
+				w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
+				w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+			}
 		}
 		fileServer.ServeHTTP(w, r)
 	})
@@ -140,7 +160,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: data:; connect-src 'self' blob: http://localhost:* http://127.0.0.1:* https://*.run.app https://solar.sfle.ca")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self' blob: data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' blob: http://localhost:* http://127.0.0.1:* https://*.run.app https://solar.sfle.ca")
 		mux.ServeHTTP(w, r)
 	})
 
@@ -817,4 +837,3 @@ func (s *Server) handleCameraEventTrigger(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(evt)
 }
-

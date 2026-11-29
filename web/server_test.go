@@ -486,3 +486,94 @@ func TestCameraEndpoints(t *testing.T) {
 	}
 }
 
+func TestPWAAssetsAndHeaders(t *testing.T) {
+	server, err := NewServer(ServerConfig{
+		ListenAddr: ":0",
+		CloudRelay: true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	// 1. Index page links manifest and install button
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/", nil)
+	server.httpServer.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", rec.Code)
+	}
+	html := rec.Body.String()
+	for _, marker := range []string{`rel="manifest"`, `/manifest.json`, `id="installAppBtn"`, `apple-touch-icon`} {
+		if !strings.Contains(html, marker) {
+			t.Errorf("GET / HTML missing PWA marker %q", marker)
+		}
+	}
+
+	// 2. Manifest JSON is valid, standalone, and includes separate any + maskable 192 & 512 PNG icons
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/manifest.json", nil)
+	req.Host = "renology-952659886764.us-central1.run.app"
+	req.Header.Set("Origin", "https://renology-952659886764.us-central1.run.app")
+	server.httpServer.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /manifest.json status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "application/manifest+json") {
+		t.Errorf("manifest Content-Type = %q, want application/manifest+json", ct)
+	}
+	if got := rec.Header().Get("Access-Control-Allow-Credentials"); got != "true" {
+		t.Errorf("manifest Access-Control-Allow-Credentials = %q, want true for same-origin", got)
+	}
+	var manifest struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		StartURL string `json:"start_url"`
+		Display  string `json:"display"`
+		Icons    []struct {
+			Src     string `json:"src"`
+			Sizes   string `json:"sizes"`
+			Type    string `json:"type"`
+			Purpose string `json:"purpose"`
+		} `json:"icons"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &manifest); err != nil {
+		t.Fatalf("Failed to parse manifest.json: %v", err)
+	}
+	if manifest.ID != "/" || manifest.StartURL != "/" || manifest.Display != "standalone" {
+		t.Errorf("Unexpected manifest metadata: %+v", manifest)
+	}
+	if len(manifest.Icons) < 4 {
+		t.Errorf("Expected at least 4 icon entries (192/512 any+maskable), got %d", len(manifest.Icons))
+	}
+
+	// 3. Service worker has Service-Worker-Allowed and no-cache headers
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("GET", "/sw.js", nil)
+	server.httpServer.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /sw.js status = %d, want 200", rec.Code)
+	}
+	if swa := rec.Header().Get("Service-Worker-Allowed"); swa != "/" {
+		t.Errorf("sw.js Service-Worker-Allowed = %q, want /", swa)
+	}
+	if !strings.Contains(rec.Header().Get("Content-Type"), "javascript") {
+		t.Errorf("sw.js Content-Type = %q, want javascript", rec.Header().Get("Content-Type"))
+	}
+
+	// 4. PNG icons exist and begin with the PNG magic header
+	pngMagic := "\x89PNG\r\n\x1a\n"
+	for _, path := range []string{"/icon-192.png", "/icon-512.png"} {
+		rec = httptest.NewRecorder()
+		req = httptest.NewRequest("GET", path, nil)
+		server.httpServer.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d, want 200", path, rec.Code)
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "image/png" {
+			t.Errorf("%s Content-Type = %q, want image/png", path, ct)
+		}
+		if !strings.HasPrefix(rec.Body.String(), pngMagic) {
+			t.Errorf("%s does not start with valid PNG header", path)
+		}
+	}
+}

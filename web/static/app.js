@@ -3261,5 +3261,42 @@
     });
   }
 
+  // --- PWA Install Prompt & Service Worker Registration ---
+  let deferredInstallPrompt = null;
+  const elInstallAppBtn = document.getElementById('installAppBtn');
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    if (isLocalKiosk) return;
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (elInstallAppBtn) {
+      elInstallAppBtn.style.display = 'inline-flex';
+    }
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    if (elInstallAppBtn) {
+      elInstallAppBtn.style.display = 'none';
+    }
+  });
+
+  if (elInstallAppBtn) {
+    elInstallAppBtn.addEventListener('click', async () => {
+      if (!deferredInstallPrompt) return;
+      deferredInstallPrompt.prompt();
+      try {
+        await deferredInstallPrompt.userChoice;
+      } catch (_) {}
+      deferredInstallPrompt = null;
+      elInstallAppBtn.style.display = 'none';
+    });
+  }
+
+  if ('serviceWorker' in navigator && !isLocalKiosk) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js', { scope: '/' }).catch(() => {});
+    });
+  }
 
 })();

@@ -279,6 +279,18 @@ html, body {
   color: #fff;
 }
 
+.install-app-btn {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
+.install-app-btn:hover {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: var(--accent-gold);
+  color: #fff;
+}
+
 /* Human Story Banner */
 .human-story-banner {
   display: flex;
