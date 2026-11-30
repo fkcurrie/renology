@@ -17,7 +17,10 @@
   let targetSOC = 100;
   let displayedSOC = 0; // for smooth needle animation
   let targetPvVolts = 0;
-  let displayedPvVolts = 0; // for smooth speedometer needle animation
+  let displayedPvVolts = 0; // inner voltage needle (0-100V)
+  let targetPvWatts = 0;
+  let displayedPvWatts = 0; // outer primary power needle (0-400W)
+  let targetPvAmps = 0;
   let historyData = null;
   let isFullscreen = false;
   let latestWeatherSolarRad = null;
@@ -59,7 +62,9 @@
   const elBattHealthRating = document.getElementById('battHealthRating');
 
   // Speedometer & Solar Card
+  const elSpeedoPower = document.getElementById('speedoPowerVal');
   const elSpeedoVolts = document.getElementById('speedoVoltsVal');
+  const elSpeedoFlowSub = document.getElementById('speedoFlowSub');
   const elSolarPower = document.getElementById('solarPowerVal');
   const elPvV = document.getElementById('pvVoltageVal');
   const elPvA = document.getElementById('pvCurrentVal');
@@ -344,12 +349,20 @@
   }
 
   // =========================================================================
-  // AUTOMOTIVE SPEEDOMETER DIAL (SOLAR PV VOLTAGE: 0 - 100V)
+  // DUAL-NEEDLE SOLAR SPEEDOMETER
+  //   Outer primary arc & bold orange needle : Solar Power Flow  (0 - 400W)
+  //   Inner secondary arc & slim cyan needle : String Voltage    (0 - 100V)
   // =========================================================================
   // Sweeps 240 degrees from 150 deg (bottom-left) to 390 deg (bottom-right)
   const START_ANGLE_SPEEDO = 0.83 * Math.PI; // ~150 degrees
   const END_ANGLE_SPEEDO = 2.17 * Math.PI;   // ~390 degrees
   const SWEEP_ANGLE_SPEEDO = END_ANGLE_SPEEDO - START_ANGLE_SPEEDO;
+  const MAX_SPEEDO_WATTS = 400; // 4x 100W nominal 2S2P array
+
+  function wattsToAngle(watts) {
+    const clamped = Math.max(0, Math.min(MAX_SPEEDO_WATTS, watts));
+    return START_ANGLE_SPEEDO + (clamped / MAX_SPEEDO_WATTS) * SWEEP_ANGLE_SPEEDO;
+  }
 
   function voltsToAngle(volts) {
     const clamped = Math.max(0, Math.min(100, volts));
@@ -363,141 +376,244 @@
     const w = dims.width;
     const h = dims.height;
     const cx = w / 2;
-    const cy = h * 0.70;
-    const r = Math.min(w * 0.44, h * 0.58);
+    const isCompact = h < 165;
+    const topPad = isCompact ? 20 : 25;
+    const cy = isCompact ? h * 0.58 : h * 0.55;
+    const r = Math.max(36, Math.min(w * 0.37, cy - topPad));
+    const rVolt = r * 0.68;
 
     ctxSpeedo.clearRect(0, 0, w, h);
 
-    // 1. Dial Outer Housing & Bezel Track
+    // 1. OUTER PRIMARY TRACK — Solar Power (0 - 400W)
+    const outerTrackW = isCompact ? 8 : 11;
     ctxSpeedo.beginPath();
     ctxSpeedo.arc(cx, cy, r, START_ANGLE_SPEEDO, END_ANGLE_SPEEDO);
     ctxSpeedo.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-    ctxSpeedo.lineWidth = 14;
+    ctxSpeedo.lineWidth = outerTrackW;
     ctxSpeedo.lineCap = 'round';
     ctxSpeedo.stroke();
 
-    // 2. Color-Coded Zones
-    // Normal MPPT operating zone (0 - 60V): Cyan
+    // Subtle colour zones on outer power track
     ctxSpeedo.beginPath();
-    ctxSpeedo.arc(cx, cy, r, voltsToAngle(0), voltsToAngle(60));
-    ctxSpeedo.strokeStyle = '#06b6d4';
-    ctxSpeedo.lineWidth = 14;
+    ctxSpeedo.arc(cx, cy, r, wattsToAngle(0), wattsToAngle(150));
+    ctxSpeedo.strokeStyle = 'rgba(34, 197, 94, 0.28)';
+    ctxSpeedo.lineWidth = outerTrackW;
+    ctxSpeedo.lineCap = 'butt';
     ctxSpeedo.stroke();
 
-    // High string voltage zone (60 - 85V): Amber
     ctxSpeedo.beginPath();
-    ctxSpeedo.arc(cx, cy, r, voltsToAngle(60), voltsToAngle(85));
-    ctxSpeedo.strokeStyle = '#f59e0b';
-    ctxSpeedo.lineWidth = 14;
+    ctxSpeedo.arc(cx, cy, r, wattsToAngle(150), wattsToAngle(320));
+    ctxSpeedo.strokeStyle = 'rgba(245, 158, 11, 0.34)';
+    ctxSpeedo.lineWidth = outerTrackW;
     ctxSpeedo.stroke();
 
-    // REDLINE ZONE (85 - 100V Max Voc): Racing Red
     ctxSpeedo.beginPath();
-    ctxSpeedo.arc(cx, cy, r, voltsToAngle(85), voltsToAngle(100));
-    ctxSpeedo.strokeStyle = '#ef4444';
-    ctxSpeedo.lineWidth = 14;
+    ctxSpeedo.arc(cx, cy, r, wattsToAngle(320), wattsToAngle(400));
+    ctxSpeedo.strokeStyle = 'rgba(251, 146, 60, 0.52)';
+    ctxSpeedo.lineWidth = outerTrackW;
     ctxSpeedo.lineCap = 'round';
     ctxSpeedo.stroke();
 
-    // 3. Active Glow Arc up to displayedPvVolts
-    if (displayedPvVolts > 0.5) {
+    // Active Luminous Power Flow Arc (0 -> displayedPvWatts; off at 0W!)
+    if (displayedPvWatts >= 0.5) {
       ctxSpeedo.beginPath();
-      ctxSpeedo.arc(cx, cy, r, START_ANGLE_SPEEDO, voltsToAngle(displayedPvVolts));
-      ctxSpeedo.strokeStyle = displayedPvVolts >= 85 ? '#ef4444' : (displayedPvVolts >= 60 ? '#f59e0b' : '#38bdf8');
-      ctxSpeedo.lineWidth = 6;
-      ctxSpeedo.shadowColor = ctxSpeedo.strokeStyle;
+      ctxSpeedo.arc(cx, cy, r, START_ANGLE_SPEEDO, wattsToAngle(displayedPvWatts));
+      ctxSpeedo.strokeStyle = displayedPvWatts >= 280 ? '#fb923c' : '#f59e0b';
+      ctxSpeedo.lineWidth = isCompact ? 5 : 6.5;
+      ctxSpeedo.lineCap = 'round';
+      ctxSpeedo.shadowColor = '#f59e0b';
       ctxSpeedo.shadowBlur = 10;
       ctxSpeedo.stroke();
       ctxSpeedo.shadowBlur = 0;
     }
 
-    // 4. Speedometer Tick Marks & Calibrations (0 to 100V)
-    for (let v = 0; v <= 100; v += 2) {
-      const angle = voltsToAngle(v);
-      const isMajor = (v % 10 === 0);  // 0, 10, 20... 100
-      const isMedium = (v % 5 === 0); // 5, 15, 25...
-      const isRedline = (v >= 85);
-
-      const innerR = isMajor ? r - 20 : (isMedium ? r - 14 : r - 9);
-      const outerR = r - 8;
-
+    // Outer Power Ticks & Labels (0..400W)
+    const powerLabelStep = isCompact ? 100 : 50;
+    for (let pw = 0; pw <= MAX_SPEEDO_WATTS; pw += 25) {
+      const angle = wattsToAngle(pw);
+      const isMajor = (pw % 50 === 0);
+      const innerR = isMajor ? r - (isCompact ? 12 : 16) : r - (isCompact ? 8 : 11);
+      const outerR = r - (outerTrackW / 2 + 1);
       const cos = Math.cos(angle);
       const sin = Math.sin(angle);
 
       ctxSpeedo.beginPath();
       ctxSpeedo.moveTo(cx + innerR * cos, cy + innerR * sin);
       ctxSpeedo.lineTo(cx + outerR * cos, cy + outerR * sin);
-      ctxSpeedo.strokeStyle = isRedline ? '#ef4444' : (isMajor ? '#ffffff' : 'rgba(255, 255, 255, 0.35)');
-      ctxSpeedo.lineWidth = isMajor ? 2.5 : (isMedium ? 1.5 : 1.0);
+      ctxSpeedo.strokeStyle = isMajor ? 'rgba(254, 215, 170, 0.92)' : 'rgba(255, 255, 255, 0.28)';
+      ctxSpeedo.lineWidth = isMajor ? 2.0 : 1.0;
       ctxSpeedo.stroke();
 
-      // Number labels at major ticks
-      if (isMajor) {
-        const textR = r - 32;
-        const tx = cx + textR * cos;
-        const ty = cy + textR * sin;
+      if (pw % powerLabelStep === 0) {
+        const isEnd = (pw === 0 || pw === MAX_SPEEDO_WATTS);
+        const textR = r + (isCompact ? 12 : 15);
+        let lx = cx + textR * cos;
+        let ly = cy + textR * sin;
+        if (isEnd) {
+          lx += (pw === 0 ? -6 : 10);
+          ly -= (isCompact ? 6 : 4);
+        }
         ctxSpeedo.save();
-        ctxSpeedo.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctxSpeedo.font = `700 ${isCompact ? 9.5 : 10.5}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
         ctxSpeedo.textAlign = 'center';
         ctxSpeedo.textBaseline = 'middle';
-        ctxSpeedo.fillStyle = isRedline ? '#f87171' : '#f1f5f9';
-        ctxSpeedo.fillText(v.toString(), tx, ty);
+        ctxSpeedo.fillStyle = pw >= 300 ? '#fdba74' : '#f1f5f9';
+        ctxSpeedo.fillText(pw === MAX_SPEEDO_WATTS ? '400W' : String(pw), lx, ly);
         ctxSpeedo.restore();
       }
     }
 
-    // 5. Automotive Speedometer Needle
-    const needleAngle = voltsToAngle(displayedPvVolts);
-    const needleLen = r - 6;
-    const needleBaseW = 6;
-
-    ctxSpeedo.save();
-    ctxSpeedo.translate(cx, cy);
-    ctxSpeedo.rotate(needleAngle);
-
-    // Needle drop shadow
+    // 2. INNER SECONDARY TRACK — String Voltage (0 - 100V, Redline >= 85V)
+    const voltTrackW = isCompact ? 4 : 5;
     ctxSpeedo.beginPath();
-    ctxSpeedo.moveTo(0, -needleBaseW);
-    ctxSpeedo.lineTo(needleLen, 0);
-    ctxSpeedo.lineTo(0, needleBaseW);
-    ctxSpeedo.lineTo(-16, 0);
-    ctxSpeedo.closePath();
-    ctxSpeedo.fillStyle = '#fb923c';
-    ctxSpeedo.shadowColor = '#f97316';
-    ctxSpeedo.shadowBlur = 12;
-    ctxSpeedo.fill();
-
-    // Needle luminous white stripe
-    ctxSpeedo.beginPath();
-    ctxSpeedo.moveTo(needleLen - 30, 0);
-    ctxSpeedo.lineTo(needleLen, 0);
-    ctxSpeedo.strokeStyle = '#ffffff';
-    ctxSpeedo.lineWidth = 2.5;
+    ctxSpeedo.arc(cx, cy, rVolt, voltsToAngle(0), voltsToAngle(60));
+    ctxSpeedo.strokeStyle = 'rgba(56, 189, 248, 0.28)';
+    ctxSpeedo.lineWidth = voltTrackW;
+    ctxSpeedo.lineCap = 'round';
     ctxSpeedo.stroke();
 
+    ctxSpeedo.beginPath();
+    ctxSpeedo.arc(cx, cy, rVolt, voltsToAngle(60), voltsToAngle(85));
+    ctxSpeedo.strokeStyle = 'rgba(245, 158, 11, 0.38)';
+    ctxSpeedo.lineWidth = voltTrackW;
+    ctxSpeedo.lineCap = 'butt';
+    ctxSpeedo.stroke();
+
+    ctxSpeedo.beginPath();
+    ctxSpeedo.arc(cx, cy, rVolt, voltsToAngle(85), voltsToAngle(100));
+    ctxSpeedo.strokeStyle = 'rgba(239, 68, 68, 0.78)';
+    ctxSpeedo.lineWidth = voltTrackW;
+    ctxSpeedo.lineCap = 'round';
+    ctxSpeedo.stroke();
+
+    // Active Cyan Voltage Arc (0 -> displayedPvVolts)
+    const voltColor = displayedPvVolts >= 85 ? '#ef4444' : (displayedPvVolts >= 60 ? '#f59e0b' : '#38bdf8');
+    if (displayedPvVolts > 0.5) {
+      ctxSpeedo.beginPath();
+      ctxSpeedo.arc(cx, cy, rVolt, START_ANGLE_SPEEDO, voltsToAngle(displayedPvVolts));
+      ctxSpeedo.strokeStyle = voltColor;
+      ctxSpeedo.lineWidth = isCompact ? 3.5 : 4.5;
+      ctxSpeedo.lineCap = 'round';
+      ctxSpeedo.shadowColor = voltColor;
+      ctxSpeedo.shadowBlur = 7;
+      ctxSpeedo.stroke();
+      ctxSpeedo.shadowBlur = 0;
+    }
+
+    // Inner Voltage Ticks & Compact Calibrations (0..100V)
+    const voltLabelStep = isCompact ? 50 : 20;
+    for (let v = 0; v <= 100; v += 10) {
+      const angle = voltsToAngle(v);
+      const isMajor = (v % 20 === 0);
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const tIn = rVolt - (isMajor ? 6 : 4);
+      const tOut = rVolt - 1;
+      ctxSpeedo.beginPath();
+      ctxSpeedo.moveTo(cx + tIn * cos, cy + tIn * sin);
+      ctxSpeedo.lineTo(cx + tOut * cos, cy + tOut * sin);
+      ctxSpeedo.strokeStyle = v >= 85 ? '#f87171' : (isMajor ? 'rgba(125, 211, 252, 0.85)' : 'rgba(125, 211, 252, 0.35)');
+      ctxSpeedo.lineWidth = isMajor ? 1.5 : 1.0;
+      ctxSpeedo.stroke();
+
+      if (v % voltLabelStep === 0) {
+        const labelR = rVolt - (isCompact ? 13 : 15);
+        ctxSpeedo.save();
+        ctxSpeedo.font = `700 ${isCompact ? 8 : 9}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
+        ctxSpeedo.textAlign = 'center';
+        ctxSpeedo.textBaseline = 'middle';
+        ctxSpeedo.fillStyle = v >= 85 ? '#fca5a5' : '#7dd3fc';
+        ctxSpeedo.fillText(v === 100 ? '100V' : `${v}V`, cx + labelR * cos, cy + labelR * sin);
+        ctxSpeedo.restore();
+      }
+    }
+
+    // 3. SECONDARY NEEDLE — String Voltage (slim cyan needle reaching inner ring)
+    const voltAngle = voltsToAngle(displayedPvVolts);
+    const voltNeedleLen = rVolt + 4;
+    ctxSpeedo.save();
+    ctxSpeedo.translate(cx, cy);
+    ctxSpeedo.rotate(voltAngle);
+    ctxSpeedo.beginPath();
+    ctxSpeedo.moveTo(0, -3);
+    ctxSpeedo.lineTo(voltNeedleLen, 0);
+    ctxSpeedo.lineTo(0, 3);
+    ctxSpeedo.lineTo(-10, 0);
+    ctxSpeedo.closePath();
+    ctxSpeedo.fillStyle = voltColor;
+    ctxSpeedo.shadowColor = voltColor;
+    ctxSpeedo.shadowBlur = 9;
+    ctxSpeedo.fill();
+    ctxSpeedo.beginPath();
+    ctxSpeedo.moveTo(voltNeedleLen - 16, 0);
+    ctxSpeedo.lineTo(voltNeedleLen, 0);
+    ctxSpeedo.strokeStyle = '#e0f2fe';
+    ctxSpeedo.lineWidth = 1.6;
+    ctxSpeedo.stroke();
     ctxSpeedo.restore();
 
-    // 6. Needle Hub Cap (Chrome and graphite gradient)
+    // 4. PRIMARY NEEDLE — Solar Power Flow (bold gold/orange reaching outer ring)
+    const powerAngle = wattsToAngle(displayedPvWatts);
+    const powerNeedleLen = r - 3;
+    const powerActive = displayedPvWatts >= 0.5;
+    ctxSpeedo.save();
+    ctxSpeedo.translate(cx, cy);
+    ctxSpeedo.rotate(powerAngle);
     ctxSpeedo.beginPath();
-    ctxSpeedo.arc(cx, cy, 17, 0, 2 * Math.PI);
-    const hubGrad = ctxSpeedo.createRadialGradient(cx - 3, cy - 3, 2, cx, cy, 17);
+    ctxSpeedo.moveTo(0, -5);
+    ctxSpeedo.lineTo(powerNeedleLen, 0);
+    ctxSpeedo.lineTo(0, 5);
+    ctxSpeedo.lineTo(-14, 0);
+    ctxSpeedo.closePath();
+    ctxSpeedo.fillStyle = powerActive ? '#fb923c' : '#94a3b8';
+    ctxSpeedo.shadowColor = powerActive ? '#f97316' : 'rgba(148, 163, 184, 0.35)';
+    ctxSpeedo.shadowBlur = powerActive ? 12 : 4;
+    ctxSpeedo.fill();
+    ctxSpeedo.beginPath();
+    ctxSpeedo.moveTo(powerNeedleLen - 22, 0);
+    ctxSpeedo.lineTo(powerNeedleLen, 0);
+    ctxSpeedo.strokeStyle = powerActive ? '#ffffff' : '#cbd5e1';
+    ctxSpeedo.lineWidth = 2.2;
+    ctxSpeedo.stroke();
+    ctxSpeedo.restore();
+
+    // 5. Layered Hub Cap (cyan outer ring + solar orange core dot)
+    const hubR = isCompact ? 11 : 14;
+    ctxSpeedo.beginPath();
+    ctxSpeedo.arc(cx, cy, hubR, 0, 2 * Math.PI);
+    const hubGrad = ctxSpeedo.createRadialGradient(cx - 2, cy - 2, 1, cx, cy, hubR);
     hubGrad.addColorStop(0, '#94a3b8');
-    hubGrad.addColorStop(0.5, '#334155');
+    hubGrad.addColorStop(0.55, '#334155');
     hubGrad.addColorStop(1, '#0f172a');
     ctxSpeedo.fillStyle = hubGrad;
     ctxSpeedo.fill();
-    ctxSpeedo.strokeStyle = '#cbd5e1';
-    ctxSpeedo.lineWidth = 2;
+    ctxSpeedo.strokeStyle = voltColor;
+    ctxSpeedo.lineWidth = 1.8;
     ctxSpeedo.stroke();
 
     ctxSpeedo.beginPath();
-    ctxSpeedo.arc(cx, cy, 5, 0, 2 * Math.PI);
-    ctxSpeedo.fillStyle = '#f97316';
+    ctxSpeedo.arc(cx, cy, isCompact ? 3.5 : 4.5, 0, 2 * Math.PI);
+    ctxSpeedo.fillStyle = powerActive ? '#f97316' : '#94a3b8';
     ctxSpeedo.fill();
 
-    // Update Digital Center Readout
+    // 6. Update Dual Digital Center Readout
+    if (elSpeedoPower) {
+      elSpeedoPower.innerHTML = `${Math.round(displayedPvWatts)}<span class="unit">W</span>`;
+    }
     if (elSpeedoVolts) {
       elSpeedoVolts.innerHTML = `${displayedPvVolts.toFixed(1)}<span class="unit">V</span>`;
+    }
+    if (elSpeedoFlowSub) {
+      if (targetPvWatts >= 1) {
+        elSpeedoFlowSub.textContent = `CHARGING · ${targetPvAmps.toFixed(2)}A FLOW`;
+        elSpeedoFlowSub.className = 'speedo-label tone-charging';
+      } else if (targetPvVolts >= 15) {
+        elSpeedoFlowSub.textContent = `VOLTS ONLY · 0.00A NO FLOW`;
+        elSpeedoFlowSub.className = 'speedo-label tone-pressure';
+      } else {
+        elSpeedoFlowSub.textContent = `SOLAR STANDBY (0.00A)`;
+        elSpeedoFlowSub.className = 'speedo-label tone-standby';
+      }
     }
   }
 
@@ -517,13 +633,28 @@
       drawFuelGauge();
     }
 
+    let speedoDirty = false;
     const diffVolts = targetPvVolts - displayedPvVolts;
     if (Math.abs(diffVolts) > 0.05) {
       displayedPvVolts += diffVolts * 0.10;
-      drawSpeedometer();
+      speedoDirty = true;
       changed = true;
     } else if (displayedPvVolts !== targetPvVolts) {
       displayedPvVolts = targetPvVolts;
+      speedoDirty = true;
+    }
+
+    const diffWatts = targetPvWatts - displayedPvWatts;
+    if (Math.abs(diffWatts) > 0.25) {
+      displayedPvWatts += diffWatts * 0.12;
+      speedoDirty = true;
+      changed = true;
+    } else if (displayedPvWatts !== targetPvWatts) {
+      displayedPvWatts = targetPvWatts;
+      speedoDirty = true;
+    }
+
+    if (speedoDirty) {
       drawSpeedometer();
     }
 
@@ -3045,8 +3176,11 @@
         elBattHealthRating.textContent = `HEALTH: 100% (${t.battery_type || 'LFP'})`;
       }
 
-      // Update Speedometer & Solar PV Metrics
+      // Update Dual-Needle Speedometer & Solar PV Metrics
       targetPvVolts = t.pv_voltage_v || 0;
+      targetPvWatts = t.pv_power_w || 0;
+      targetPvAmps = t.pv_current_a || 0;
+      drawSpeedometer();
       triggerNeedleAnimation();
       if (elSolarPower) elSolarPower.innerHTML = `${t.pv_power_w || 0}<span class="unit">W</span>`;
       if (elPvV) elPvV.innerHTML = `${(t.pv_voltage_v || 0).toFixed(1)}<span class="unit">V</span>`;
