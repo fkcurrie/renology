@@ -51,6 +51,8 @@ window.RenologyNotifications = (function () {
   const elCfgEnabled = document.getElementById('cfgAlertsEnabled');
   const elCfgWarnSoc = document.getElementById('cfgLowBattWarn');
   const elCfgCritSoc = document.getElementById('cfgLowBattCrit');
+  const elCfgWarnV = document.getElementById('cfgLowBattWarnV');
+  const elCfgCritV = document.getElementById('cfgLowBattCritV');
   const elCfgFreezeWarn = document.getElementById('cfgFreezeWarn');
   const elCfgFreezeCrit = document.getElementById('cfgFreezeCrit');
   const elCfgLinkMin = document.getElementById('cfgLinkStaleMin');
@@ -470,6 +472,8 @@ window.RenologyNotifications = (function () {
     if (elCfgEnabled) elCfgEnabled.checked = !!cfg.enabled;
     if (elCfgWarnSoc) elCfgWarnSoc.value = cfg.low_battery_warn_pct ?? 30;
     if (elCfgCritSoc) elCfgCritSoc.value = cfg.low_battery_crit_pct ?? 20;
+    if (elCfgWarnV) elCfgWarnV.value = cfg.low_battery_warn_v ?? 12.8;
+    if (elCfgCritV) elCfgCritV.value = cfg.low_battery_crit_v ?? 12.4;
     if (elCfgFreezeWarn) elCfgFreezeWarn.value = cfg.freeze_warn_temp_c ?? 2;
     if (elCfgFreezeCrit) elCfgFreezeCrit.value = cfg.freeze_crit_temp_c ?? 0;
     if (elCfgLinkMin) elCfgLinkMin.value = Math.max(1, Math.round((cfg.link_stale_seconds ?? 180) / 60));
@@ -490,6 +494,8 @@ window.RenologyNotifications = (function () {
         enabled: elCfgEnabled ? elCfgEnabled.checked : true,
         low_battery_warn_pct: Number(elCfgWarnSoc?.value || 30),
         low_battery_crit_pct: Number(elCfgCritSoc?.value || 20),
+        low_battery_warn_v: Number(elCfgWarnV?.value || 12.8),
+        low_battery_crit_v: Number(elCfgCritV?.value || 12.4),
         freeze_warn_temp_c: Number(elCfgFreezeWarn?.value || 2),
         freeze_crit_temp_c: Number(elCfgFreezeCrit?.value || 0),
         link_stale_seconds: Math.max(60, Number(elCfgLinkMin?.value || 3) * 60),

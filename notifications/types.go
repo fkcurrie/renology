@@ -89,6 +89,9 @@ type AlertConfig struct {
 	Enabled                 bool      `json:"enabled" firestore:"enabled"`
 	LowBatteryWarnPct       int       `json:"low_battery_warn_pct" firestore:"low_battery_warn_pct"`
 	LowBatteryCritPct       int       `json:"low_battery_crit_pct" firestore:"low_battery_crit_pct"`
+	LowBatteryWarnV         float64   `json:"low_battery_warn_v" firestore:"low_battery_warn_v"`
+	LowBatteryCritV         float64   `json:"low_battery_crit_v" firestore:"low_battery_crit_v"`
+	BatteryRecoveryV        float64   `json:"battery_recovery_v" firestore:"battery_recovery_v"`
 	FreezeWarnTempC         int       `json:"freeze_warn_temp_c" firestore:"freeze_warn_temp_c"`
 	FreezeCritTempC         int       `json:"freeze_crit_temp_c" firestore:"freeze_crit_temp_c"`
 	LinkStaleSeconds        int       `json:"link_stale_seconds" firestore:"link_stale_seconds"`
@@ -134,6 +137,9 @@ func DefaultAlertConfig() AlertConfig {
 		Enabled:                 true,
 		LowBatteryWarnPct:       30,
 		LowBatteryCritPct:       20,
+		LowBatteryWarnV:         12.8,
+		LowBatteryCritV:         12.4,
+		BatteryRecoveryV:        13.2,
 		FreezeWarnTempC:         2,
 		FreezeCritTempC:         0,
 		LinkStaleSeconds:        180, // 3 minutes
@@ -168,6 +174,21 @@ func (c AlertConfig) Sanitize() AlertConfig {
 		c.LowBatteryCritPct = c.LowBatteryWarnPct - 5
 		if c.LowBatteryCritPct < 5 {
 			c.LowBatteryCritPct = 5
+		}
+	}
+	if c.LowBatteryWarnV < 11.8 || c.LowBatteryWarnV > 13.4 {
+		c.LowBatteryWarnV = def.LowBatteryWarnV
+	}
+	if c.LowBatteryCritV < 11.0 || c.LowBatteryCritV > 13.1 {
+		c.LowBatteryCritV = def.LowBatteryCritV
+	}
+	if c.LowBatteryCritV >= c.LowBatteryWarnV {
+		c.LowBatteryCritV = c.LowBatteryWarnV - 0.3
+	}
+	if c.BatteryRecoveryV <= c.LowBatteryWarnV || c.BatteryRecoveryV > 14.2 {
+		c.BatteryRecoveryV = def.BatteryRecoveryV
+		if c.BatteryRecoveryV <= c.LowBatteryWarnV {
+			c.BatteryRecoveryV = c.LowBatteryWarnV + 0.4
 		}
 	}
 	if c.FreezeWarnTempC < -10 || c.FreezeWarnTempC > 15 {

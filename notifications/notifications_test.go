@@ -543,3 +543,109 @@ func TestSolarScheduleSunupSundownAndDailySummary(t *testing.T) {
 		t.Fatalf("expected exactly 1 daily_summary across two concurrent instances, got inst1=%d inst2=%d", len(a1), len(a2))
 	}
 }
+
+func TestLFPVoltageAlertsAndSolarHarvestAnomaly(t *testing.T) {
+	// 1. 4S LiFePO4 voltage-to-SOC curve spot checks.
+	if got := models.EstimateLFPSOC(13.6); got != 100 {
+		t.Fatalf("EstimateLFPSOC(13.6) = %d, want 100", got)
+	}
+	if got := models.EstimateLFPSOC(13.2); got != 70 {
+		t.Fatalf("EstimateLFPSOC(13.2) = %d, want 70", got)
+	}
+	if got := models.EstimateLFPSOC(12.8); got != 15 {
+		t.Fatalf("EstimateLFPSOC(12.8) = %d, want 15", got)
+	}
+	if got := models.EstimateLFPSOC(12.3); got != 10 {
+		t.Fatalf("EstimateLFPSOC(12.3) = %d, want 10", got)
+	}
+	if got := models.EstimateLFPSOC(11.4); got != 0 {
+		t.Fatalf("EstimateLFPSOC(11.4) = %d, want 0", got)
+	}
+
+	ctx := context.Background()
+	mem := NewMemoryStore()
+	now := time.Date(2026, 11, 30, 15, 0, 0, 0, time.UTC)
+	eng := NewEngine(ctx, EngineConfig{
+		Store:    mem,
+		NowFunc:  func() time.Time { return now },
+		SyncPush: true,
+	})
+
+	// 2. Voltage warning at 12.8V even when Rover reports inflated 75% SOC.
+	tWarn := &models.Telemetry{
+		Timestamp:           now,
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Lithium (LFP)",
+		BatterySOC:          75,
+		BatteryVoltage:      12.8,
+		BatteryTemperatureC: 17,
+		PVPower:             5,
+	}
+	alerts := eng.EvaluateTelemetry(ctx, tWarn)
+	if len(alerts) != 1 || alerts[0].RuleKey != "battery_low" || !strings.Contains(alerts[0].Body, "Rover 75%") {
+		t.Fatalf("expected voltage-triggered battery_low with LFP detail, got %+v", alerts)
+	}
+
+	// 3. Voltage critical escalation at 12.3V with Rover still reporting 60%.
+	now = now.Add(10 * time.Minute)
+	tCrit := *tWarn
+	tCrit.Timestamp = now
+	tCrit.BatterySOC = 60
+	tCrit.BatteryVoltage = 12.3
+	alerts = eng.EvaluateTelemetry(ctx, &tCrit)
+	if len(alerts) != 1 || alerts[0].RuleKey != "battery_critical" || alerts[0].Severity != SeverityCritical {
+		t.Fatalf("expected battery_critical at 12.3V, got %+v", alerts)
+	}
+
+	// 4. 13.0V stays in alert state (requires >= 13.2V recovery).
+	now = now.Add(10 * time.Minute)
+	tMid := tCrit
+	tMid.Timestamp = now
+	tMid.BatterySOC = 85
+	tMid.BatteryVoltage = 13.0
+	if alerts := eng.EvaluateTelemetry(ctx, &tMid); len(alerts) != 0 {
+		t.Fatalf("expected no recovery at 13.0V (<13.2V), got %+v", alerts)
+	}
+
+	// 5. Recharging to 13.25V triggers battery_recovered.
+	now = now.Add(10 * time.Minute)
+	tRec := tMid
+	tRec.Timestamp = now
+	tRec.BatteryVoltage = 13.25
+	alerts = eng.EvaluateTelemetry(ctx, &tRec)
+	if len(alerts) != 1 || alerts[0].RuleKey != "battery_recovered" {
+		t.Fatalf("expected battery_recovered at 13.25V, got %+v", alerts)
+	}
+
+	// 6. Solar harvest anomaly: bright sun (>=250 W/m2) for 30+ min with <30W PV on non-full battery (<13.4V).
+	eng.UpdateContext(&tMid, nil, map[string]interface{}{
+		"status": "online",
+		"measurements": map[string]interface{}{
+			"solar_radiation_wm2": 420.0,
+		},
+	})
+	now = now.Add(10 * time.Minute)
+	tShaded := tRec
+	tShaded.Timestamp = now
+	tShaded.BatteryVoltage = 13.2
+	tShaded.PVPower = 8
+	if alerts := eng.EvaluateTelemetry(ctx, &tShaded); len(alerts) != 0 {
+		t.Fatalf("should not fire harvest anomaly immediately at t=0, got %+v", alerts)
+	}
+	now = now.Add(31 * time.Minute)
+	tShaded.Timestamp = now
+	alerts = eng.EvaluateTelemetry(ctx, &tShaded)
+	if len(alerts) != 1 || alerts[0].RuleKey != "solar_harvest_anomaly" {
+		t.Fatalf("expected solar_harvest_anomaly after 31m of 420 W/m2 & 8W PV, got %+v", alerts)
+	}
+
+	// Recovery when PV jumps back to 120W.
+	now = now.Add(10 * time.Minute)
+	tClear := tShaded
+	tClear.Timestamp = now
+	tClear.PVPower = 120
+	alerts = eng.EvaluateTelemetry(ctx, &tClear)
+	if len(alerts) != 1 || alerts[0].RuleKey != "solar_harvest_restored" {
+		t.Fatalf("expected solar_harvest_restored at 120W PV, got %+v", alerts)
+	}
+}

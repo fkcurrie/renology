@@ -265,7 +265,9 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.RUnlock()
 
 	if cached != nil {
-		_ = json.NewEncoder(w).Encode(cached)
+		cp := *cached
+		cp.PopulateLFPSOC()
+		_ = json.NewEncoder(w).Encode(&cp)
 		return
 	}
 
@@ -283,6 +285,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 			ChargingStatus: "Standby",
 		}
 	}
+	latest.PopulateLFPSOC()
 
 	_ = json.NewEncoder(w).Encode(latest)
 }

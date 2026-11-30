@@ -2836,7 +2836,8 @@
 
     const pvVolts = Number(t.pv_voltage_v) || 0;
     const pvWatts = Number(t.pv_power_w) || 0;
-    const battSoc = Number(t.battery_soc_percent) || 0;
+    const roverSoc = Number(t.battery_soc_percent) || 0;
+    const battSoc = (t.battery_lfp_soc_percent != null) ? Number(t.battery_lfp_soc_percent) : roverSoc;
     const battV = Number(t.battery_voltage_v) || 0;
     const todayWh = Number(t.power_generation_today_wh) || 0;
     const fault = Number(t.fault_code) || 0;
@@ -2880,6 +2881,12 @@
       if (elStoryIcon) elStoryIcon.textContent = '⚠️';
       if (elStoryHeadline) elStoryHeadline.textContent = `SYSTEM ALERT • CODE 0x${fault.toString(16).toUpperCase()}`;
       if (elStoryDesc) elStoryDesc.textContent = 'Hardware fault detected on the solar charge controller. Check connection wiring.';
+    } else if (battV > 5 && battV <= 12.5) {
+      // Critical LiFePO4 voltage reserve warning (overrides Rover's inflated lead-acid %)
+      elHumanStoryBanner.className = 'human-story-banner alert';
+      if (elStoryIcon) elStoryIcon.textContent = '🪫';
+      if (elStoryHeadline) elStoryHeadline.textContent = `LOW LFP RESERVE • ${battV.toFixed(2)}V (~${battSoc}% TRUE)`;
+      if (elStoryDesc) elStoryDesc.textContent = `LiFePO4 pack is near the bottom voltage knee (${battV.toFixed(2)}V · Rover ${roverSoc}% · PV ${pvWatts}W)${envSnippet}. Non-essential loads paused until ≥13.2V.`;
     } else if (battSoc >= 95 && pvVolts >= 16 && pvWatts < 60) {
       // Tank full in daylight - charging curtailed / standby
       elHumanStoryBanner.className = 'human-story-banner';
@@ -2965,21 +2972,31 @@
         elSystemRating.textContent = `${t.rated_current_a}A • ${t.rated_voltage_v}V System`;
       }
 
-      // Update Battery Dial & Metrics
-      targetSOC = t.battery_soc_percent || 0;
+      // Update Battery Dial & Metrics (prefer voltage-calibrated 4S LiFePO4 SOC when present)
+      const hasLfpSoc = t.battery_lfp_soc_percent != null;
+      const roverSoc = t.battery_soc_percent || 0;
+      targetSOC = hasLfpSoc ? Number(t.battery_lfp_soc_percent) : roverSoc;
       if (elGaugeSoc) elGaugeSoc.innerHTML = `${targetSOC}<span class="unit">%</span>`;
 
       // 100Ah @ 12.8V Nominal LiFePO4 Battery = 1,280 Wh Total Capacity
       const usableWh = Math.round((targetSOC / 100.0) * 1280);
       if (elGaugeCapacitySub) {
-        elGaugeCapacitySub.textContent = `${usableWh.toLocaleString()} Wh Stored (100Ah)`;
+        if (hasLfpSoc) {
+          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · LFP Curve (Rover ${roverSoc}%)`;
+        } else {
+          elGaugeCapacitySub.textContent = `${usableWh.toLocaleString()} Wh Stored (100Ah)`;
+        }
       }
 
       if (elGaugeSub) {
-        if (targetSOC >= 98) {
+        const bv = Number(t.battery_voltage_v) || 0;
+        if (bv > 5 && bv <= 12.4) {
+          elGaugeSub.textContent = 'CRITICAL LFP RESERVE';
+          elGaugeSub.style.color = '#ef4444';
+        } else if (targetSOC >= 98) {
           elGaugeSub.textContent = 'FULLY CHARGED';
           elGaugeSub.style.color = '#10b981';
-        } else if (targetSOC <= 20) {
+        } else if (targetSOC <= 20 || (bv > 5 && bv <= 12.8)) {
           elGaugeSub.textContent = 'LOW BATTERY RESERVE';
           elGaugeSub.style.color = '#ef4444';
         } else {

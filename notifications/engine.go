@@ -54,6 +54,8 @@ type Engine struct {
 	sunupSentDate        string
 	sundownSentDate      string
 	dailySummarySentDate string
+	harvestAnomalySince  time.Time
+	harvestAnomalyActive bool
 	pushWG               sync.WaitGroup
 }
 
@@ -308,10 +310,20 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 		}
 	}
 
-	// 1. Battery Low / Critical SoC with 5% recovery hysteresis.
+	// 1. Battery Low / Critical (triggers on EITHER true LiFePO4 pack voltage OR
+	// controller SoC, with voltage + SoC recovery hysteresis so Rover's inflated
+	// lead-acid % curve never masks a depleted LiFePO4 bank).
 	if t.BatteryVoltage > 5.0 {
+		effSOC, isLFP := t.EffectiveBatterySOC()
+		socLabel := fmt.Sprintf("%d%%", t.BatterySOC)
+		if isLFP {
+			socLabel = fmt.Sprintf("~%d%% LFP (Rover %d%%)", effSOC, t.BatterySOC)
+		}
+		isCrit := t.BatterySOC <= cfg.LowBatteryCritPct || (cfg.LowBatteryCritV > 0 && t.BatteryVoltage <= cfg.LowBatteryCritV)
+		isWarn := t.BatterySOC <= cfg.LowBatteryWarnPct || (cfg.LowBatteryWarnV > 0 && t.BatteryVoltage <= cfg.LowBatteryWarnV)
+		isRecovered := t.BatterySOC >= cfg.LowBatteryWarnPct+5 && (cfg.BatteryRecoveryV <= 0 || t.BatteryVoltage >= cfg.BatteryRecoveryV)
 		switch {
-		case t.BatterySOC <= cfg.LowBatteryCritPct:
+		case isCrit:
 			if e.batteryState < 2 && e.canFireLocked("battery_critical", now) {
 				e.batteryState = 2
 				e.lastRuleFiredAt["battery_critical"] = now
@@ -320,13 +332,13 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 					Category:  CategoryBattery,
 					Severity:  SeverityCritical,
 					RuleKey:   "battery_critical",
-					Title:     fmt.Sprintf("🪫 Critical Battery: %d%% (%.1fV)", t.BatterySOC, t.BatteryVoltage),
-					Body:      fmt.Sprintf("100Ah LiFePO4 bank is critically low (%d%% · %.2fV · Solar %dW). Reduce inverter load immediately.", t.BatterySOC, t.BatteryVoltage, t.PVPower),
+					Title:     fmt.Sprintf("🪫 Critical Battery: %.2fV (%d%%)", t.BatteryVoltage, effSOC),
+					Body:      fmt.Sprintf("100Ah LiFePO4 bank is critically low (%.2fV · %s · Solar %dW). Risk of BMS cutoff — reduce load immediately.", t.BatteryVoltage, socLabel, t.PVPower),
 					URL:       "/",
 					Tag:       "renology-battery-soc",
 				})
 			}
-		case t.BatterySOC <= cfg.LowBatteryWarnPct:
+		case isWarn:
 			if e.batteryState == 0 && e.canFireLocked("battery_low", now) {
 				e.batteryState = 1
 				e.lastRuleFiredAt["battery_low"] = now
@@ -335,13 +347,13 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 					Category:  CategoryBattery,
 					Severity:  SeverityWarning,
 					RuleKey:   "battery_low",
-					Title:     fmt.Sprintf("🔋 Low Battery Warning: %d%% (%.1fV)", t.BatterySOC, t.BatteryVoltage),
-					Body:      fmt.Sprintf("100Ah LiFePO4 bank dropped to %d%% (%.2fV · Solar %dW · %s).", t.BatterySOC, t.BatteryVoltage, t.PVPower, fallbackStr(t.ChargingStatus, "Standby")),
+					Title:     fmt.Sprintf("🔋 Low Battery Warning: %.2fV (%d%%)", t.BatteryVoltage, effSOC),
+					Body:      fmt.Sprintf("100Ah LiFePO4 bank dropped to %.2fV (%s · Solar %dW · %s).", t.BatteryVoltage, socLabel, t.PVPower, fallbackStr(t.ChargingStatus, "Standby")),
 					URL:       "/",
 					Tag:       "renology-battery-soc",
 				})
 			}
-		case e.batteryState > 0 && t.BatterySOC >= cfg.LowBatteryWarnPct+5:
+		case e.batteryState > 0 && isRecovered:
 			e.batteryState = 0
 			if cfg.NotifyRecovery && e.canFireLocked("battery_recovered", now) {
 				e.lastRuleFiredAt["battery_recovered"] = now
@@ -350,11 +362,55 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 					Category:  CategoryBattery,
 					Severity:  SeverityRecovery,
 					RuleKey:   "battery_recovered",
-					Title:     fmt.Sprintf("✅ Battery Recovered: %d%% (%.1fV)", t.BatterySOC, t.BatteryVoltage),
-					Body:      fmt.Sprintf("100Ah LiFePO4 bank recharged to %d%% (%.2fV · Solar %dW).", t.BatterySOC, t.BatteryVoltage, t.PVPower),
+					Title:     fmt.Sprintf("✅ Battery Recovered: %.2fV (%d%%)", t.BatteryVoltage, effSOC),
+					Body:      fmt.Sprintf("100Ah LiFePO4 bank recharged to %.2fV (%s · Solar %dW).", t.BatteryVoltage, socLabel, t.PVPower),
 					URL:       "/",
 					Tag:       "renology-battery-soc",
 				})
+			}
+		}
+	}
+
+	// 1b. Solar Harvest Anomaly: bright sun at the weather station (>= 250 W/m²)
+	// sustained for >= 30 min while the series-wired array produces < 30W on a
+	// non-full battery (< 13.4V) indicates wet leaves, snow, or winter shading.
+	if e.latestWeather != nil && e.latestWeather.Online && e.latestWeather.SolarRadWM2 != nil {
+		rad := *e.latestWeather.SolarRadWM2
+		if rad >= 250.0 && t.PVPower < 30 && t.BatteryVoltage > 5.0 && t.BatteryVoltage < 13.4 {
+			if e.harvestAnomalySince.IsZero() {
+				e.harvestAnomalySince = now
+			}
+			if !e.harvestAnomalyActive && now.Sub(e.harvestAnomalySince) >= 30*time.Minute && e.canFireLocked("solar_harvest_anomaly", now) {
+				e.harvestAnomalyActive = true
+				e.lastRuleFiredAt["solar_harvest_anomaly"] = now
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategorySolar,
+					Severity:  SeverityWarning,
+					RuleKey:   "solar_harvest_anomaly",
+					Title:     fmt.Sprintf("🌥️ Low Solar Harvest: %dW in %.0f W/m² Sun", t.PVPower, rad),
+					Body:      fmt.Sprintf("Weather station reports %.0f W/m² sunshine for 30+ min, but the solar array is only producing %dW (battery %.2fV). Check the series-wired panels for snow, wet leaves, or tree shading.", rad, t.PVPower, t.BatteryVoltage),
+					URL:       "/",
+					Tag:       "renology-harvest-anomaly",
+				})
+			}
+		} else if rad < 150.0 || t.PVPower >= 40 || t.BatteryVoltage >= 13.4 {
+			e.harvestAnomalySince = time.Time{}
+			if e.harvestAnomalyActive {
+				e.harvestAnomalyActive = false
+				if cfg.NotifyRecovery && t.PVPower >= 40 && e.canFireLocked("solar_harvest_restored", now) {
+					e.lastRuleFiredAt["solar_harvest_restored"] = now
+					pending = append(pending, Notification{
+						Timestamp: now,
+						Category:  CategorySolar,
+						Severity:  SeverityRecovery,
+						RuleKey:   "solar_harvest_restored",
+						Title:     fmt.Sprintf("☀️ Solar Harvest Restored: %dW", t.PVPower),
+						Body:      fmt.Sprintf("Solar array output recovered to %dW (%.0f W/m² irradiance · battery %.2fV).", t.PVPower, rad, t.BatteryVoltage),
+						URL:       "/",
+						Tag:       "renology-harvest-anomaly",
+					})
+				}
 			}
 		}
 	}
