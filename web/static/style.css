@@ -3817,4 +3817,69 @@ body.screen-asleep *::after {
   .pf-detail-title {
     font-size: 13px;
   }
+
+  /* Pixel 9 (412px) header de-clutter, above-the-fold battery gauge, and safe-area insets */
+  .kiosk-container {
+    padding-top: calc(8px + env(safe-area-inset-top, 0px));
+    padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  }
+  .header-controls {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 6px;
+  }
+  .iap-user-pill {
+    max-width: 118px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 4px 8px;
+    font-size: 11px;
+  }
+  .header-center {
+    flex-direction: row;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    gap: 6px;
+  }
+  .header-center::-webkit-scrollbar {
+    display: none;
+  }
+  .device-pill,
+  .header-weather-pill {
+    width: auto;
+    flex: 0 0 auto;
+    font-size: 12px;
+    padding: 5px 10px;
+  }
+  .human-story-banner {
+    padding: 9px 11px;
+    gap: 7px;
+  }
+  .story-desc {
+    font-size: 12.5px;
+    line-height: 1.38;
+  }
+  .story-pill {
+    padding: 5px 9px;
+    font-size: 12px;
+  }
+  .alerts-modal-dialog {
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  }
+  .cfg-field input {
+    font-size: 16px;
+    min-height: 44px;
+  }
+  canvas {
+    touch-action: pan-y;
+  }
+}
+
+@media (display-mode: standalone) {
+  .install-app-btn {
+    display: none !important;
+  }
 }

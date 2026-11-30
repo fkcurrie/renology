@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Renology">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=2.9.4">
+  <link rel="stylesheet" href="style.css?v=2.9.5">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
 </head>
 <body class="kiosk-mode">
@@ -632,39 +632,39 @@
             </label>
             <label class="cfg-field">
               <span>End-of-Day Summary Hour (24h ET)</span>
-              <input type="number" id="cfgDailySummaryHour" min="17" max="23" value="21">
+              <input type="number" inputmode="numeric" id="cfgDailySummaryHour" min="17" max="23" value="21">
             </label>
             <label class="cfg-field">
               <span>Low Battery Warning (%)</span>
-              <input type="number" id="cfgLowBattWarn" min="10" max="80" value="30">
+              <input type="number" inputmode="numeric" id="cfgLowBattWarn" min="10" max="80" value="30">
             </label>
             <label class="cfg-field">
               <span>Critical Battery (%)</span>
-              <input type="number" id="cfgLowBattCrit" min="5" max="70" value="20">
+              <input type="number" inputmode="numeric" id="cfgLowBattCrit" min="5" max="70" value="20">
             </label>
             <label class="cfg-field">
               <span>Low LFP Voltage Warning (V)</span>
-              <input type="number" id="cfgLowBattWarnV" min="11.8" max="13.4" step="0.1" value="12.8">
+              <input type="number" inputmode="decimal" id="cfgLowBattWarnV" min="11.8" max="13.4" step="0.1" value="12.8">
             </label>
             <label class="cfg-field">
               <span>Critical LFP Voltage (V)</span>
-              <input type="number" id="cfgLowBattCritV" min="11.0" max="13.1" step="0.1" value="12.4">
+              <input type="number" inputmode="decimal" id="cfgLowBattCritV" min="11.0" max="13.1" step="0.1" value="12.4">
             </label>
             <label class="cfg-field">
               <span>Freeze Warning (°C)</span>
-              <input type="number" id="cfgFreezeWarn" min="-10" max="15" value="2">
+              <input type="number" inputmode="numeric" id="cfgFreezeWarn" min="-10" max="15" value="2">
             </label>
             <label class="cfg-field">
               <span>Freeze Critical (°C)</span>
-              <input type="number" id="cfgFreezeCrit" min="-20" max="10" value="0">
+              <input type="number" inputmode="numeric" id="cfgFreezeCrit" min="-20" max="10" value="0">
             </label>
             <label class="cfg-field">
               <span>BLE Link Offline (min)</span>
-              <input type="number" id="cfgLinkStaleMin" min="1" max="60" value="3">
+              <input type="number" inputmode="numeric" id="cfgLinkStaleMin" min="1" max="60" value="3">
             </label>
             <label class="cfg-field">
               <span>Camera Offline (min)</span>
-              <input type="number" id="cfgCamOfflineMin" min="2" max="120" value="5">
+              <input type="number" inputmode="numeric" id="cfgCamOfflineMin" min="2" max="120" value="5">
             </label>
           </div>
           <div class="alerts-settings-footer">
