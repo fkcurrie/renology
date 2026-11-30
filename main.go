@@ -42,8 +42,7 @@ func main() {
 	rawOutput := flag.Bool("raw", false, "When using -recent, print individual raw samples instead of minute aggregates")
 	cloudURL := flag.String("cloud-url", "", "Remote Cloud Run URL to push live telemetry to (e.g. https://solar.sfle.ca)")
 	cloudToken := flag.String("cloud-token", "", "Token for authenticating cloud push requests")
-	iapAudience := flag.String("iap-audience", "", "Google Cloud IAP OAuth Client ID for authenticated OIDC pushes (or RENOLOGY_IAP_AUDIENCE)")
-	saKeyFile := flag.String("sa-key", "", "Path to GCP Service Account JSON key for IAP OIDC pushes (or RENOLOGY_SA_KEY_FILE)")
+	saKeyFile := flag.String("sa-key", "", "Path to GCP Service Account JSON key for IAP JWT pushes (or RENOLOGY_SA_KEY_FILE)")
 	cloudRelay := flag.Bool("cloud-relay", false, "Run in Cloud Run relay mode (ingests telemetry pushes, serves kiosk)")
 	verbose := flag.Bool("verbose", false, "Enable verbose packet-level debug output")
 	flag.Parse()
@@ -57,9 +56,6 @@ func main() {
 	}
 	if envCloudURL := os.Getenv("RENOLOGY_CLOUD_URL"); envCloudURL != "" && *cloudURL == "" {
 		*cloudURL = envCloudURL
-	}
-	if envIAPAud := os.Getenv("RENOLOGY_IAP_AUDIENCE"); envIAPAud != "" && *iapAudience == "" {
-		*iapAudience = envIAPAud
 	}
 	if envSAKey := os.Getenv("RENOLOGY_SA_KEY_FILE"); envSAKey != "" && *saKeyFile == "" {
 		*saKeyFile = envSAKey
@@ -169,15 +165,15 @@ func main() {
 		}
 	}
 
-	// Build shared Google Cloud IAP OIDC transport if configured (zero overhead when unset).
+	// Build shared Google Cloud IAP self-signed JWT transport if a service account key is configured.
 	var cloudTransport http.RoundTripper
-	if *cloudURL != "" && *iapAudience != "" {
-		tr, err := cloudauth.NewIAPTransport(ctx, *cloudURL, *iapAudience, *saKeyFile, nil)
+	if *cloudURL != "" && *saKeyFile != "" {
+		tr, err := cloudauth.NewIAPTransportFromKeyFile(*cloudURL, *saKeyFile, nil)
 		if err != nil {
-			log.Printf("[Cloud Auth] Warning: IAP OIDC init failed (%v); falling back to plain HTTP transport", err)
+			log.Printf("[Cloud Auth] Warning: IAP JWT init failed (%v); falling back to plain HTTP transport", err)
 		} else {
 			cloudTransport = tr
-			log.Printf("[Cloud Auth] Enabled Google Cloud IAP OIDC authentication for %s", *cloudURL)
+			log.Printf("[Cloud Auth] Enabled Google Cloud IAP self-signed JWT authentication for %s", *cloudURL)
 		}
 	}
 
