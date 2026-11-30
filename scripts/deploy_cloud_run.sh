@@ -7,6 +7,7 @@ PROJECT_ID="${GCP_PROJECT:-solaria-solar}"
 REGION="${GCP_REGION:-us-central1}"
 SERVICE_NAME="${SERVICE_NAME:-renology}"
 DOMAIN="${CUSTOM_DOMAIN:-solar.sfle.ca}"
+DASHBOARD_URL="${DASHBOARD_URL:-https://renology-952659886764.us-central1.run.app}"
 
 echo "========================================================"
 echo "  Deploying Renology Solar Cloud Relay to Cloud Run"
@@ -79,7 +80,7 @@ gcloud run deploy "${SERVICE_NAME}" \
     --region "${REGION}" \
     --allow-unauthenticated \
     --use-http2 \
-    --set-env-vars "RENOLOGY_CLOUD_TOKEN=${SYNC_TOKEN},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},RENOLOGY_DASHBOARD_URL=https://${DOMAIN}" \
+    --set-env-vars "RENOLOGY_CLOUD_TOKEN=${SYNC_TOKEN},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},RENOLOGY_DASHBOARD_URL=${DASHBOARD_URL}" \
     --memory 512Mi \
     --cpu 1 \
     --min-instances 0 \
