@@ -18,6 +18,7 @@ const (
 	fsAlertConfigDocID        = "alert_config"
 	fsSubscriptionsCollection = "renology_push_subscriptions"
 	fsNotificationsCollection = "renology_notifications"
+	fsSolarClaimsCollection   = "renology_solar_claims"
 )
 
 // FirestoreStore persists Renology VAPID keys, Web Push subscriptions, alert
@@ -242,4 +243,20 @@ func (s *FirestoreStore) SaveAlertConfig(ctx context.Context, cfg AlertConfig) e
 	cfg.UpdatedAt = time.Now().UTC()
 	_, err := s.client.Collection(fsMetaCollection).Doc(fsAlertConfigDocID).Set(ctx, cfg)
 	return err
+}
+
+func (s *FirestoreStore) ClaimDailySolarEvent(ctx context.Context, date, eventType string) (bool, error) {
+	docID := date + "_" + eventType
+	_, err := s.client.Collection(fsSolarClaimsCollection).Doc(docID).Create(ctx, map[string]interface{}{
+		"date":       date,
+		"event_type": eventType,
+		"claimed_at": time.Now().UTC(),
+	})
+	if err != nil {
+		if status.Code(err) == codes.AlreadyExists {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
 }

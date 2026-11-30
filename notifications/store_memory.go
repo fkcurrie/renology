@@ -14,6 +14,7 @@ type MemoryStore struct {
 	subscriptions map[string]PushSubscription
 	notifications []Notification
 	config        AlertConfig
+	solarClaims   map[string]bool
 }
 
 // NewMemoryStore creates an empty thread-safe MemoryStore.
@@ -21,6 +22,7 @@ func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
 		subscriptions: make(map[string]PushSubscription),
 		config:        DefaultAlertConfig(),
+		solarClaims:   make(map[string]bool),
 	}
 }
 
@@ -153,4 +155,15 @@ func (m *MemoryStore) SaveAlertConfig(_ context.Context, cfg AlertConfig) error 
 	m.config = cfg.Sanitize()
 	m.config.UpdatedAt = time.Now().UTC()
 	return nil
+}
+
+func (m *MemoryStore) ClaimDailySolarEvent(_ context.Context, date, eventType string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	key := date + ":" + eventType
+	if m.solarClaims[key] {
+		return false, nil
+	}
+	m.solarClaims[key] = true
+	return true, nil
 }

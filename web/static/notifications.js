@@ -114,6 +114,70 @@ window.RenologyNotifications = (function () {
     return ('serviceWorker' in navigator) && ('PushManager' in window) && ('Notification' in window) && window.isSecureContext;
   }
 
+  async function endpointSubscriptionID(endpoint) {
+    if (!endpoint || !window.crypto || !window.crypto.subtle) return '';
+    try {
+      const bytes = new TextEncoder().encode(String(endpoint).trim());
+      const digest = await window.crypto.subtle.digest('SHA-256', bytes);
+      const arr = Array.from(new Uint8Array(digest).slice(0, 16));
+      return arr.map((b) => b.toString(16).padStart(2, '0')).join('');
+    } catch (_) {
+      return '';
+    }
+  }
+
+  async function isLocalSubRegisteredOnServer() {
+    if (!currentPushSub) return false;
+    const localID = await endpointSubscriptionID(currentPushSub.endpoint);
+    if (!localID) return true; // fallback when SubtleCrypto unavailable
+    return subscribedDevices.some((d) => d.id === localID);
+  }
+
+  async function resubscribeFreshPush() {
+    if (!swRegistration) {
+      swRegistration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+    }
+    await navigator.serviceWorker.ready;
+    if (currentPushSub) {
+      try { await currentPushSub.unsubscribe(); } catch (_) {}
+      currentPushSub = null;
+    }
+    if (!vapidPublicKey) {
+      const r = await fetch('/api/notifications/push/vapid-public-key');
+      if (r.ok) {
+        const d = await r.json();
+        vapidPublicKey = d.public_key || null;
+      }
+    }
+    if (!vapidPublicKey || Notification.permission !== 'granted') {
+      return false;
+    }
+    const sub = await swRegistration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: urlBase64ToUint8Array(vapidPublicKey)
+    });
+    const subJSON = sub.toJSON();
+    const resp = await fetch('/api/notifications/push/subscribe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        endpoint: subJSON.endpoint,
+        keys: subJSON.keys
+      })
+    });
+    if (!resp.ok) {
+      try { await sub.unsubscribe(); } catch (_) {}
+      return false;
+    }
+    currentPushSub = sub;
+    const keyResp = await fetch('/api/notifications/push/vapid-public-key');
+    if (keyResp.ok) {
+      const d = await keyResp.json();
+      subscribedDevices = d.devices || [];
+    }
+    return true;
+  }
+
   async function initPushSupport() {
     try {
       if ('serviceWorker' in navigator && !isLocalKiosk) {
@@ -128,6 +192,14 @@ window.RenologyNotifications = (function () {
         vapidPublicKey = data.public_key || null;
         subscribedDevices = data.devices || [];
         storageBackend = data.storage_backend || storageBackend;
+      }
+      // If this browser holds a stale local PushSubscription that the server
+      // pruned (e.g. after HTTP 410 Gone), clear and transparently refresh it.
+      if (currentPushSub && !(await isLocalSubRegisteredOnServer())) {
+        const refreshed = await resubscribeFreshPush().catch(() => false);
+        if (!refreshed) {
+          currentPushSub = null;
+        }
       }
     } catch (_) {}
     updatePushUI();
@@ -255,30 +327,66 @@ window.RenologyNotifications = (function () {
     }
   }
 
-  async function sendTestAlert() {
-    if (!elTestPushBtn) return;
-    elTestPushBtn.disabled = true;
-    try {
+  async function postTargetedAlert(url, label) {
+    const attemptSend = async () => {
       const body = currentPushSub ? { endpoint: currentPushSub.endpoint } : {};
-      const resp = await fetch('/api/notifications/push/test', {
+      const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body)
       });
       const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
-      if (data.notification) {
-        seenIDs.add(data.notification.id);
-        showToast(data.notification);
-      }
+      return { resp, data };
+    };
+
+    // Ensure any stale local subscription is refreshed before posting.
+    if (currentPushSub && !(await isLocalSubRegisteredOnServer())) {
+      const ok = await resubscribeFreshPush().catch(() => false);
+      if (!ok) currentPushSub = null;
+    }
+
+    let { resp, data } = await attemptSend();
+
+    // Auto-recover once if server pruned this endpoint between page load and click.
+    if (!resp.ok && resp.status === 400 && /not registered/i.test(data.error || '') && currentPushSub) {
+      const ok = await resubscribeFreshPush().catch(() => false);
+      if (!ok) currentPushSub = null;
+      ({ resp, data } = await attemptSend());
+    }
+
+    if (!resp.ok) {
+      throw new Error(data.error || `HTTP ${resp.status}`);
+    }
+
+    if (data.notification) {
+      seenIDs.add(data.notification.id);
+      showToast(data.notification);
+    }
+
+    // If FCM/push service rejected this device's token with 410 Gone, clear the
+    // dead browser subscription so the UI stays accurate.
+    if (currentPushSub && data.push && data.push.removed > 0) {
+      try { await currentPushSub.unsubscribe(); } catch (_) {}
+      currentPushSub = null;
+      await initPushSupport();
       await fetchNotifications({ silentToasts: true });
-      if (currentPushSub && data.push) {
-        updatePushUI(`<span class="notif-ok">✓ Test alert sent</span> (${data.push.sent}/${data.push.total} push delivered + web toast displayed).`);
-      } else {
-        updatePushUI('<span class="notif-ok">✓ Web test alert displayed.</span> Enable Chrome push above to test phone notifications too.');
-      }
+      updatePushUI('<span class="notif-err">This browser\'s push token was rejected by the push service (HTTP 410) and cleared.</span> The web alert is shown below — click <strong>Enable Phone / Chrome Push</strong> to create a fresh token.');
+      return;
+    }
+
+    await fetchNotifications({ silentToasts: true });
+    if (currentPushSub && data.push) {
+      updatePushUI(`<span class="notif-ok">✓ ${escapeHTML(label)} sent</span> (${data.push.sent}/${data.push.total} push delivered + web toast displayed).`);
+    } else {
+      updatePushUI(`<span class="notif-ok">✓ ${escapeHTML(label)} shown in web centre.</span> Enable Chrome push above to send to this device too.`);
+    }
+  }
+
+  async function sendTestAlert() {
+    if (!elTestPushBtn) return;
+    elTestPushBtn.disabled = true;
+    try {
+      await postTargetedAlert('/api/notifications/push/test', 'Test alert');
     } catch (err) {
       updatePushUI(`<span class="notif-err">Test alert failed: ${escapeHTML(err.message)}</span>`);
     } finally {
@@ -290,26 +398,7 @@ window.RenologyNotifications = (function () {
     if (!elSendDailySummaryBtn) return;
     elSendDailySummaryBtn.disabled = true;
     try {
-      const body = currentPushSub ? { endpoint: currentPushSub.endpoint } : {};
-      const resp = await fetch('/api/notifications/daily-summary', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        throw new Error(data.error || `HTTP ${resp.status}`);
-      }
-      if (data.notification) {
-        seenIDs.add(data.notification.id);
-        showToast(data.notification);
-      }
-      await fetchNotifications({ silentToasts: true });
-      if (currentPushSub && data.push) {
-        updatePushUI(`<span class="notif-ok">✓ Daily stats summary sent</span> (${data.push.sent}/${data.push.total} push delivered + logged below).`);
-      } else {
-        updatePushUI('<span class="notif-ok">✓ Daily stats summary generated</span> in the notification centre.');
-      }
+      await postTargetedAlert('/api/notifications/daily-summary', 'Daily stats summary');
     } catch (err) {
       updatePushUI(`<span class="notif-err">Daily summary failed: ${escapeHTML(err.message)}</span>`);
     } finally {

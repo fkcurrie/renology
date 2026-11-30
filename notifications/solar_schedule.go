@@ -271,6 +271,32 @@ func (e *Engine) CheckSolarSchedule(ctx context.Context) []Notification {
 
 	emitted := make([]Notification, 0, len(pending))
 	for _, n := range pending {
+		// Atomically claim the daily event in Firestore/SQLite so concurrent
+		// Cloud Run instances starting together never double-send daily alerts.
+		won, err := e.store.ClaimDailySolarEvent(ctx, today, n.RuleKey)
+		if err != nil {
+			// On transient store error, clear in-memory marker so next tick can retry.
+			e.mu.Lock()
+			switch n.RuleKey {
+			case "sunup":
+				if e.sunupSentDate == today {
+					e.sunupSentDate = ""
+				}
+			case "sundown":
+				if e.sundownSentDate == today {
+					e.sundownSentDate = ""
+				}
+			case "daily_summary":
+				if e.dailySummarySentDate == today {
+					e.dailySummarySentDate = ""
+				}
+			}
+			e.mu.Unlock()
+			continue
+		}
+		if !won {
+			continue
+		}
 		emitted = append(emitted, e.emit(ctx, n))
 	}
 	return emitted

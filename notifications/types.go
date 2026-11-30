@@ -210,6 +210,11 @@ type Store interface {
 	GetAlertConfig(ctx context.Context) (AlertConfig, error)
 	SaveAlertConfig(ctx context.Context, cfg AlertConfig) error
 
+	// ClaimDailySolarEvent atomically claims a once-per-day solar event
+	// (e.g. "2026-11-30", "sunup") across concurrent Cloud Run instances.
+	// Returns true only for the single winner that should dispatch the alert.
+	ClaimDailySolarEvent(ctx context.Context, date, eventType string) (bool, error)
+
 	BackendName() string
 	Close() error
 }

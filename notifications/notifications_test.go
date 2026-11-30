@@ -338,6 +338,7 @@ func TestSendTestNotificationTargetsSingleEndpoint(t *testing.T) {
 func TestParseDeviceLabel(t *testing.T) {
 	cases := map[string]string{
 		"Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36": "Android Chrome",
+		"Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 Chrome/159.0.0.0 Safari/537.36":        "ChromeOS Chrome",
 		"Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36":                 "Linux Chrome",
 		"Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Safari/604.1":          "iOS Safari",
 	}
@@ -517,5 +518,16 @@ func TestSolarScheduleSunupSundownAndDailySummary(t *testing.T) {
 	mu.Unlock()
 	if totalPushed != 4 {
 		t.Fatalf("expected 4 push messages (sunup, sundown, daily_summary, on-demand), got %d", totalPushed)
+	}
+
+	// 8. Concurrent cold instances sharing one store only emit a daily event once
+	sharedStore := NewMemoryStore()
+	eodTime := time.Date(2026, 12, 1, 21, 2, 0, 0, loc)
+	inst1 := NewEngine(ctx, EngineConfig{Store: sharedStore, NowFunc: func() time.Time { return eodTime }, SyncPush: true})
+	inst2 := NewEngine(ctx, EngineConfig{Store: sharedStore, NowFunc: func() time.Time { return eodTime }, SyncPush: true})
+	a1 := inst1.CheckSolarSchedule(ctx)
+	a2 := inst2.CheckSolarSchedule(ctx)
+	if len(a1)+len(a2) != 1 {
+		t.Fatalf("expected exactly 1 daily_summary across two concurrent instances, got inst1=%d inst2=%d", len(a1), len(a2))
 	}
 }

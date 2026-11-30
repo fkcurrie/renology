@@ -42,6 +42,11 @@ CREATE TABLE IF NOT EXISTS notifications (
 );
 
 CREATE INDEX IF NOT EXISTS idx_notifications_ts ON notifications(timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS solar_event_claims (
+    claim_key TEXT PRIMARY KEY,
+    claimed_at DATETIME NOT NULL
+);
 `
 
 const (
@@ -271,6 +276,21 @@ func (s *SQLiteStore) SaveAlertConfig(ctx context.Context, cfg AlertConfig) erro
 		kvAlertConfigKey, string(raw), cfg.UpdatedAt.Format(time.RFC3339Nano),
 	)
 	return err
+}
+
+func (s *SQLiteStore) ClaimDailySolarEvent(ctx context.Context, date, eventType string) (bool, error) {
+	res, err := s.db.ExecContext(ctx,
+		`INSERT OR IGNORE INTO solar_event_claims (claim_key, claimed_at) VALUES (?, ?)`,
+		date+":"+eventType, time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	if err != nil {
+		return false, err
+	}
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return affected == 1, nil
 }
 
 func parseSQLiteTime(raw string) time.Time {

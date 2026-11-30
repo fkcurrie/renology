@@ -206,6 +206,8 @@ func ParseDeviceLabel(ua string) string {
 		osName = "Android"
 	case strings.Contains(l, "iphone") || strings.Contains(l, "ipad"):
 		osName = "iOS"
+	case strings.Contains(l, "cros"):
+		osName = "ChromeOS"
 	case strings.Contains(l, "mac os x") || strings.Contains(l, "macintosh"):
 		osName = "macOS"
 	case strings.Contains(l, "windows"):
