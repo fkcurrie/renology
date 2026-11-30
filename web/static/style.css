@@ -7,8 +7,8 @@
   --bg-card-border: #1e2e4e;
   
   --text-main: #f8fafc;
-  --text-muted: #94a3b8;
-  --text-dim: #64748b;
+  --text-muted: #cbd5e1;
+  --text-dim: #94a3b8;
 
   --accent-gold: #f59e0b;
   --accent-gold-glow: rgba(245, 158, 11, 0.25);
@@ -511,20 +511,26 @@ html, body {
 
 .gauge-center-readout {
   position: absolute;
-  bottom: 26px;
+  bottom: 4px;
   display: flex;
   flex-direction: column;
   align-items: center;
+  background: rgba(11, 18, 34, 0.72);
+  padding: 2px 10px 3px;
+  border-radius: 10px;
+  pointer-events: none;
 }
 
 .gauge-capacity-sub {
   font-size: 10px;
   font-family: var(--font-mono);
   font-weight: 700;
-  letter-spacing: 0.8px;
-  color: #94a3b8;
-  margin-bottom: 2px;
+  letter-spacing: 0.6px;
+  color: var(--text-muted);
+  text-align: center;
+  margin: -2px 0 6px 0;
   text-transform: uppercase;
+  flex-shrink: 0;
 }
 
 .gauge-soc {
@@ -682,9 +688,9 @@ html, body {
   font-family: var(--font-mono);
   font-size: 9px;
   font-weight: 700;
-  color: #ef4444;
-  border: 1px solid rgba(239, 68, 68, 0.4);
-  background: rgba(239, 68, 68, 0.1);
+  color: #fca5a5;
+  border: 1px solid rgba(239, 68, 68, 0.45);
+  background: rgba(239, 68, 68, 0.14);
   padding: 1px 6px;
   border-radius: 4px;
   letter-spacing: 0.5px;
@@ -1031,7 +1037,7 @@ html, body {
 .autonomy-table th {
   font-size: 7.5px;
   font-family: var(--font-mono);
-  color: #64748b;
+  color: var(--text-dim);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   padding: 1px 3px;
@@ -1104,7 +1110,7 @@ html, body {
 
 .headroom-subtext {
   font-size: 8.5px;
-  color: #64748b;
+  color: var(--text-dim);
   text-align: center;
 }
 
@@ -1501,21 +1507,28 @@ html, body {
   }
 }
 
-/* 4. Google Pixel 9 & Mobile Handsets (<= 767px) */
+/* 4. Google Pixel 9 & Mobile Handsets (<= 767px) — High-Contrast Readable Typography */
 @media (max-width: 767px) {
-  .kiosk-container {
-    padding: 8px 8px max(12px, env(safe-area-inset-bottom, 12px)) 8px;
-    gap: 8px;
+  :root {
+    --text-main: #f8fafc;
+    --text-muted: #dbe5f2;
+    --text-dim: #b4c6dc;
+    --bg-card-border: #2a4068;
   }
 
-  /* Compact Mobile Header */
+  .kiosk-container {
+    padding: 10px 10px max(16px, env(safe-area-inset-bottom, 16px)) 10px;
+    gap: 10px;
+  }
+
+  /* Compact High-Contrast Mobile Header */
   .kiosk-header {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
     align-items: center;
-    padding: 8px 10px;
-    gap: 8px;
+    padding: 10px 12px;
+    gap: 10px;
   }
 
   .brand-group {
@@ -1524,16 +1537,17 @@ html, body {
   }
 
   .brand-logo {
-    font-size: 22px;
+    font-size: 24px;
   }
 
   .brand-title {
-    font-size: 16px;
-    letter-spacing: 1px;
+    font-size: 18px;
+    letter-spacing: 1.2px;
   }
 
   .brand-subtitle {
-    font-size: 9px;
+    font-size: 11px;
+    letter-spacing: 1px;
   }
 
   .header-controls {
@@ -1546,12 +1560,13 @@ html, body {
   }
 
   .clock-display {
-    font-size: 13px;
+    font-size: 14px;
+    font-weight: 700;
   }
 
   .connection-heartbeat {
-    font-size: 10px;
-    padding: 4px 8px;
+    font-size: 11.5px;
+    padding: 5px 9px;
   }
 
   .header-center {
@@ -1559,44 +1574,50 @@ html, body {
     width: 100%;
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 7px;
   }
 
   .device-pill, .header-weather-pill {
     width: 100%;
     justify-content: center;
-    font-size: 11px;
-    padding: 5px 8px;
+    font-size: 12.5px;
+    padding: 7px 10px;
+    color: #e2e8f0;
+  }
+
+  .pill-divider {
+    color: #94a3b8;
   }
 
   /* Mobile Story Banner */
   .human-story-banner {
     flex-direction: column;
     align-items: flex-start;
-    gap: 8px;
-    padding: 8px 10px;
+    gap: 10px;
+    padding: 11px 12px;
   }
 
   .story-left {
     align-items: flex-start;
-    gap: 8px;
+    gap: 9px;
   }
 
   .story-icon {
-    font-size: 20px;
+    font-size: 22px;
     margin-top: 2px;
   }
 
   .story-headline {
-    font-size: 12px;
-    line-height: 1.25;
+    font-size: 13.5px;
+    line-height: 1.3;
   }
 
   .story-desc {
-    font-size: 11.5px;
+    font-size: 13px;
+    color: #e2e8f0;
     white-space: normal;
-    line-height: 1.4;
-    margin-top: 2px;
+    line-height: 1.45;
+    margin-top: 3px;
   }
 
   .story-right {
@@ -1607,8 +1628,8 @@ html, body {
   .story-pill {
     width: 100%;
     justify-content: center;
-    font-size: 11px;
-    padding: 5px 8px;
+    font-size: 12.5px;
+    padding: 7px 10px;
   }
 
   /* Single Column Mobile Dashboard Grid */
@@ -1618,7 +1639,7 @@ html, body {
     flex: none;
     height: auto;
     min-height: auto;
-    gap: 12px;
+    gap: 14px;
     width: 100%;
     overflow: visible;
   }
@@ -1628,8 +1649,25 @@ html, body {
     width: 100%;
     height: auto;
     min-height: auto;
-    padding: 12px 14px;
+    padding: 14px;
     overflow: visible;
+  }
+
+  .card-header {
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .card-header h2 {
+    font-size: 13.5px;
+    letter-spacing: 0.9px;
+    color: #e2e8f0;
+  }
+
+  .badge, .curtailment-badge, .inverter-badge {
+    font-size: 12px;
+    padding: 4px 10px;
   }
 
   .battery-card, .solar-card, .system-card, .chart-24h, .chart-7d, .inverter-card {
@@ -1638,65 +1676,214 @@ html, body {
 
   /* Mobile Fuel Gauge */
   .gauge-wrapper {
-    height: 220px;
-    min-height: 200px;
+    height: 230px;
+    min-height: 215px;
     width: 100%;
     position: relative;
-    margin: 4px 0 8px 0;
+    margin: 2px 0 4px 0;
+  }
+
+  .gauge-center-readout {
+    bottom: 6px;
+    padding: 3px 12px 4px;
+  }
+
+  .gauge-capacity-sub {
+    font-size: 12px;
+    color: #dbe5f2;
+    letter-spacing: 0.4px;
+    margin: 2px 0 10px 0;
+    line-height: 1.35;
   }
 
   .gauge-soc {
-    font-size: clamp(34px, 8.5vw, 42px);
+    font-size: clamp(34px, 9vw, 42px);
   }
 
   .gauge-soc .unit {
-    font-size: 18px;
+    font-size: 20px;
+  }
+
+  .gauge-status-sub {
+    font-size: 12px;
+    letter-spacing: 1px;
   }
 
   .metrics-row {
-    padding: 8px 6px;
-    gap: 4px;
+    padding: 10px 8px;
+    gap: 6px;
   }
 
   .metric-label {
-    font-size: 8.5px;
+    font-size: 11.5px;
+    letter-spacing: 0.5px;
+    color: var(--text-dim);
+    margin-bottom: 4px;
   }
 
   .metric-val {
-    font-size: 14px;
+    font-size: 17px;
   }
 
-  /* Mobile Speedometer */
+  .metric-val .unit {
+    font-size: 12.5px;
+    color: #cbd5e1;
+  }
+
+  .card-footer-sub {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    font-size: 12px;
+    padding-top: 10px;
+    margin-top: 10px;
+  }
+
+  /* Mobile Speedometer & Solar Metrics */
   .speedometer-wrapper {
-    height: 205px;
-    min-height: 190px;
+    height: 225px;
+    min-height: 210px;
     width: 100%;
     position: relative;
-    margin: 2px 0 6px 0;
+    margin: 2px 0 8px 0;
   }
 
   .speedo-speed {
-    font-size: clamp(24px, 6.5vw, 28px);
+    font-size: clamp(26px, 7.2vw, 32px);
   }
 
   .speedo-speed .unit {
-    font-size: 14px;
+    font-size: 16px;
+  }
+
+  .speedo-label {
+    font-size: 11px;
+    letter-spacing: 0.7px;
+    margin-top: 2px;
+  }
+
+  .speedo-temp-boost {
+    font-size: 11.5px !important;
   }
 
   .potential-banner {
-    padding: 5px 8px;
-    gap: 4px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+    gap: 8px;
+    margin: 4px 0 10px 0;
+  }
+
+  .potential-col {
+    flex: 1 1 44%;
+  }
+
+  .potential-sublabel {
+    font-size: 11.5px;
+    letter-spacing: 0.5px;
   }
 
   .potential-val {
+    font-size: 16px;
+    margin-top: 2px;
+  }
+
+  .curtailment-indicator {
+    order: 3;
+    flex: 1 0 100%;
+    margin: 2px 0 0 0;
+    gap: 5px;
+  }
+
+  .curtailment-tag {
     font-size: 12px;
+    white-space: normal;
+    text-align: center;
+    line-height: 1.3;
+  }
+
+  .curtailment-bar-bg {
+    height: 7px;
+  }
+
+  .speedo-odometer-row {
+    grid-template-columns: repeat(2, 1fr);
+    gap: 12px 10px;
+    padding: 12px 10px;
+  }
+
+  .lifetime-row {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    font-size: 12px;
+    padding: 10px 2px 0 2px;
+  }
+
+  .lifetime-row strong {
+    font-size: 12px;
+  }
+
+  .speedo-redline-tag {
+    font-size: 11.5px;
+    padding: 3px 8px;
+  }
+
+  /* Mobile Cabin & Environment Grid */
+  .system-stats-grid,
+  .weather-station-grid {
+    gap: 8px;
+    margin: 6px 0;
+  }
+
+  .sys-stat-box,
+  .weather-box {
+    padding: 10px 11px;
+  }
+
+  .stat-icon {
+    font-size: 18px;
+  }
+
+  .stat-title,
+  .w-label {
+    font-size: 11.5px;
+    letter-spacing: 0.45px;
+    margin-bottom: 3px;
+  }
+
+  .stat-number,
+  .w-val {
+    font-size: 16.5px;
+  }
+
+  .stat-number .unit,
+  .w-val .unit {
+    font-size: 12.5px;
+    color: #cbd5e1;
+  }
+
+  .w-sub {
+    font-size: 12px;
+    color: #cbd5e1;
+    margin-top: 3px;
+    line-height: 1.3;
+  }
+
+  .w-equiv {
+    font-size: 12px !important;
+  }
+
+  .system-footer-row {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    font-size: 12px;
+    padding-top: 10px;
+    margin-top: 8px;
   }
 
   /* Mobile Charts */
   .chart-header-row {
     flex-direction: column;
     align-items: flex-start;
-    gap: 6px;
+    gap: 8px;
   }
 
   .chart-header-row .card-header {
@@ -1709,8 +1896,8 @@ html, body {
     -webkit-overflow-scrolling: touch;
     scrollbar-width: none;
     justify-content: flex-start;
-    padding: 3px;
-    gap: 3px;
+    padding: 4px;
+    gap: 4px;
   }
 
   .timespan-selector::-webkit-scrollbar {
@@ -1718,56 +1905,147 @@ html, body {
   }
 
   .span-btn {
-    padding: 5px 9px;
-    font-size: 11px;
+    padding: 7px 12px;
+    font-size: 12.5px;
+    color: #cbd5e1;
     flex-shrink: 0;
   }
 
+  .chart-summary-badge {
+    width: 100%;
+    text-align: center;
+    font-size: 12.5px;
+    padding: 6px 10px;
+  }
+
   .chart-container {
-    height: 220px;
-    min-height: 200px;
+    height: 245px;
+    min-height: 230px;
     width: 100%;
     position: relative;
   }
 
   .chart-7d .chart-container {
-    height: 190px;
-    min-height: 170px;
+    height: 210px;
+    min-height: 190px;
   }
 
   .chart-legend {
     flex-wrap: wrap;
-    gap: 6px 12px;
-    font-size: 10px;
-    line-height: 1.3;
+    gap: 8px 14px;
+    font-size: 12px;
+    line-height: 1.4;
+    padding-top: 8px;
   }
 
   .legend-item {
-    font-size: 10px;
+    font-size: 12px;
+    color: #dbe5f2;
   }
 
   .legend-time {
     width: 100%;
-    text-align: right;
-    font-size: 9.5px;
-    margin-top: 2px;
+    text-align: left;
+    font-size: 12px;
+    color: var(--text-dim);
+    margin-top: 4px;
   }
 
   /* Mobile Tooltip Safe Boundaries */
   .chart-tooltip {
     max-width: 88vw;
-    font-size: 11px;
+    font-size: 12.5px;
     white-space: normal;
+  }
+
+  /* Mobile Voltworks Inverter & Autonomy Table */
+  .autonomy-battery-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+  }
+
+  .autonomy-banner-label {
+    font-size: 11.5px;
+    display: block;
+  }
+
+  .autonomy-banner-wh {
+    font-size: 20px;
+    margin-top: 2px;
+  }
+
+  .autonomy-banner-right {
+    text-align: left;
+  }
+
+  .autonomy-subtag {
+    font-size: 12.5px;
+    color: #e2e8f0;
+  }
+
+  .autonomy-table {
+    font-size: 13px;
+  }
+
+  .autonomy-table th {
+    font-size: 11.5px;
+    padding: 6px 4px;
+  }
+
+  .autonomy-table td {
+    padding: 8px 4px;
+  }
+
+  .appliance-icon {
+    font-size: 14px;
+    margin-right: 4px;
+  }
+
+  .load-badge {
+    font-size: 12px;
+    padding: 3px 8px;
+    color: #e2e8f0;
+  }
+
+  .runtime-val {
+    font-size: 13.5px;
+  }
+
+  .inverter-headroom-container {
+    padding: 10px 12px;
+    margin-top: 10px;
+  }
+
+  .headroom-label-row {
+    font-size: 11.5px;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    color: #dbe5f2;
+    margin-bottom: 6px;
+  }
+
+  .headroom-bar-bg {
+    height: 8px;
+    margin-bottom: 6px;
+  }
+
+  .headroom-subtext {
+    font-size: 11.5px;
+    line-height: 1.35;
   }
 
   /* Mobile Footer */
   .kiosk-footer {
     flex-direction: column;
     align-items: center;
-    gap: 4px;
+    gap: 6px;
     text-align: center;
-    font-size: 10px;
-    padding: 8px 4px 16px 4px;
+    font-size: 12px;
+    color: var(--text-dim);
+    padding: 10px 6px 20px 6px;
   }
 }
 
@@ -2708,7 +2986,7 @@ body.screen-asleep *::after {
   font-size: 10.5px;
   font-weight: 800;
   letter-spacing: 0.08em;
-  color: #64748b;
+  color: var(--text-dim);
   margin-bottom: 6px;
 }
 
@@ -2947,17 +3225,56 @@ body.screen-asleep *::after {
 
 .notif-ack-tag {
   font-size: 10.5px;
-  color: #64748b;
+  color: var(--text-dim);
 }
 
 @media (max-width: 768px) {
   .alerts-btn {
-    padding: 5px 9px;
-    font-size: 11px;
+    padding: 6px 11px;
+    font-size: 13px;
   }
 
   .alerts-btn-label {
     display: none;
+  }
+
+  .alerts-push-card h3 {
+    font-size: 15px;
+  }
+
+  .alerts-push-desc,
+  .alerts-status-msg,
+  .notif-item-body {
+    font-size: 13.5px;
+    color: #dbe5f2;
+  }
+
+  .solar-schedule-bar,
+  .alerts-action-btn,
+  .cfg-toggle-row,
+  .cfg-field,
+  .notif-filter-btn,
+  .notif-item-foot,
+  .push-device-list li {
+    font-size: 12.5px;
+  }
+
+  .alerts-sublabel,
+  .push-device-time,
+  .push-device-empty,
+  .notif-ack-btn,
+  .notif-ack-tag {
+    font-size: 12px;
+    color: #cbd5e1;
+  }
+
+  .alerts-action-btn {
+    padding: 9px 14px;
+  }
+
+  .notif-filter-btn {
+    padding: 6px 11px;
+    color: #cbd5e1;
   }
 
   .toast-stack {
@@ -2974,6 +3291,38 @@ body.screen-asleep *::after {
 
   .alerts-modal-dialog {
     max-height: 92vh;
+  }
+
+  .alerts-modal-header {
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px 14px;
+  }
+
+  .alerts-modal-title-group {
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .alerts-modal-title {
+    font-size: 13.5px;
+  }
+
+  .alerts-backend-pill {
+    font-size: 11px;
+    white-space: nowrap;
+  }
+
+  .alerts-header-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .alerts-header-actions .camera-icon-btn {
+    white-space: nowrap;
+    font-size: 12.5px;
+    padding: 7px 12px;
   }
 
   .alerts-settings-grid {
@@ -3421,22 +3770,51 @@ body.screen-asleep *::after {
 /* Responsive mobile layout (Pixel 9 / Chrome App) */
 @media (max-width: 767px) {
   .power-flow-card {
-    padding: 8px 10px;
-    gap: 6px;
+    padding: 12px 12px;
+    gap: 8px;
+  }
+  .pf-title {
+    font-size: 12.5px;
+    color: #e2e8f0;
   }
   .pf-hint {
     display: none;
   }
   .pf-hint-mobile {
     display: inline;
+    font-size: 12px;
+    color: #93c5fd;
+    font-weight: 600;
   }
   .pf-verdict-badge {
-    font-size: 10.5px;
+    font-size: 12px;
+    padding: 5px 11px;
     white-space: normal;
-    line-height: 1.3;
+    line-height: 1.35;
   }
   .pf-svg {
-    min-width: 760px;
-    height: 84px;
+    min-width: 1020px;
+    height: 112px;
+  }
+  .pf-node-title {
+    font-size: 10.5px;
+    fill: #cbd5e1;
+  }
+  .pf-node-sub {
+    font-size: 10.5px;
+    fill: #cbd5e1;
+  }
+  .pf-pill-text {
+    font-size: 10px;
+  }
+  .pf-conduit.state-standby .pf-pill-text {
+    fill: #cbd5e1;
+  }
+  .pf-detail-bar {
+    font-size: 13px;
+    padding: 10px 12px;
+  }
+  .pf-detail-title {
+    font-size: 13px;
   }
 }

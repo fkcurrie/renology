@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Renology">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=2.9.3">
+  <link rel="stylesheet" href="style.css?v=2.9.4">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
 </head>
 <body class="kiosk-mode">
@@ -207,11 +207,11 @@
         <div class="gauge-wrapper">
           <canvas id="fuelGaugeCanvas" width="340" height="240"></canvas>
           <div class="gauge-center-readout">
-            <div class="gauge-capacity-sub" id="gaugeCapacitySub">1,280 Wh Stored (100Ah)</div>
             <div class="gauge-soc" id="gaugeSocVal">100<span class="unit">%</span></div>
             <div class="gauge-status-sub" id="gaugeStatusSub">FULLY CHARGED</div>
           </div>
         </div>
+        <div class="gauge-capacity-sub" id="gaugeCapacitySub">1,280 Wh Stored (100Ah)</div>
 
         <div class="metrics-row">
           <div class="metric-item">
@@ -697,7 +697,7 @@
   </div>
 
   <script src="powerflow.js?v=1.0.0"></script>
-  <script src="app.js?v=2.7.0"></script>
+  <script src="app.js?v=2.7.1"></script>
   <script src="camera.js?v=3.1.0"></script>
   <script src="notifications.js?v=1.3.0"></script>
 </body>

@@ -267,26 +267,26 @@
         const tx = cx + textR * cos;
         const ty = cy + textR * sin;
         ctxGauge.save();
-        ctxGauge.font = 'bold 11px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+        ctxGauge.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
         ctxGauge.textAlign = 'center';
         ctxGauge.textBaseline = 'middle';
         
         let label = '';
         if (pct === 0) {
           label = 'E';
-          ctxGauge.fillStyle = '#ef4444';
+          ctxGauge.fillStyle = '#f87171';
         } else if (pct === 25) {
           label = '1/4';
-          ctxGauge.fillStyle = '#94a3b8';
+          ctxGauge.fillStyle = '#cbd5e1';
         } else if (pct === 50) {
           label = '1/2';
-          ctxGauge.fillStyle = '#e2e8f0';
+          ctxGauge.fillStyle = '#f1f5f9';
         } else if (pct === 75) {
           label = '3/4';
-          ctxGauge.fillStyle = '#94a3b8';
+          ctxGauge.fillStyle = '#cbd5e1';
         } else if (pct === 100) {
           label = 'F';
-          ctxGauge.fillStyle = '#10b981';
+          ctxGauge.fillStyle = '#34d399';
         }
         ctxGauge.fillText(label, tx, ty);
         ctxGauge.restore();
@@ -619,10 +619,11 @@
     const h = dims.height;
 
     // Margins: left for Watts, right for Volts, bottom for timestamps
-    const padLeft = 45;
-    const padRight = 38;
-    const padTop = 26;
-    const padBottom = 26;
+    const isNarrow = w < 460;
+    const padLeft = isNarrow ? 50 : 45;
+    const padRight = isNarrow ? 44 : 38;
+    const padTop = 28;
+    const padBottom = 28;
     const plotW = w - padLeft - padRight;
     const plotH = h - padTop - padBottom;
 
@@ -860,21 +861,21 @@
       ctx24h.lineWidth = 1;
       ctx24h.stroke();
 
-      // Left Y-Axis: Watts (Amber / Gray)
-      ctx24h.font = '10px var(--font-mono)';
-      ctx24h.fillStyle = i === ySteps ? '#fbbf24' : '#64748b';
+      // Left Y-Axis: Watts (High-Contrast Amber / Bright Slate)
+      ctx24h.font = isNarrow ? '600 11.5px var(--font-mono)' : '10.5px var(--font-mono)';
+      ctx24h.fillStyle = i === ySteps ? '#fbbf24' : '#cbd5e1';
       ctx24h.textAlign = 'right';
-      ctx24h.fillText(`${yVal}W`, padLeft - 6, yPos + 3);
+      ctx24h.fillText(`${yVal}W`, padLeft - 6, yPos + 4);
 
-      // Right Y-Axis: Solar Volts (Cyan / Sky Blue)
-      ctx24h.fillStyle = i === ySteps ? '#38bdf8' : '#0284c7';
+      // Right Y-Axis: Solar Volts (High-Contrast Sky Blue)
+      ctx24h.fillStyle = i === ySteps ? '#38bdf8' : '#7dd3fc';
       ctx24h.textAlign = 'left';
-      ctx24h.fillText(`${vVal}V`, w - padRight + 6, yPos + 3);
+      ctx24h.fillText(`${vVal}V`, w - padRight + 6, yPos + 4);
     }
 
     // Axis Unit Headers
-    ctx24h.font = 'bold 9px var(--font-mono)';
-    ctx24h.fillStyle = '#f59e0b';
+    ctx24h.font = isNarrow ? 'bold 10.5px var(--font-mono)' : 'bold 9.5px var(--font-mono)';
+    ctx24h.fillStyle = '#fbbf24';
     ctx24h.textAlign = 'right';
     ctx24h.fillText('WATTS', padLeft - 6, padTop - 10);
 
@@ -1038,8 +1039,8 @@
         ctx24h.fillText(srLabel, pillX + pillW / 2, pillY + 13);
 
         // Bottom Label
-        ctx24h.font = 'bold 8px var(--font-mono, monospace)';
-        ctx24h.fillStyle = '#fbbf24';
+        ctx24h.font = 'bold 9.5px var(--font-mono, monospace)';
+        ctx24h.fillStyle = '#fde68a';
         ctx24h.textAlign = 'center';
         ctx24h.fillText('SUNRISE', xSunrise, padTop + plotH - 4);
         ctx24h.restore();
@@ -1081,8 +1082,8 @@
         ctx24h.fillText(ssLabel, pillX + pillW / 2, pillY + 13);
 
         // Bottom Label
-        ctx24h.font = 'bold 8px var(--font-mono, monospace)';
-        ctx24h.fillStyle = '#f97316';
+        ctx24h.font = 'bold 9.5px var(--font-mono, monospace)';
+        ctx24h.fillStyle = '#fdba74';
         ctx24h.textAlign = 'center';
         ctx24h.fillText('SUNSET', xSunset, padTop + plotH - 4);
         ctx24h.restore();
@@ -1232,8 +1233,8 @@
     }
 
     // 9. X-Axis Time Labels
-    ctx24h.font = '10px var(--font-family)';
-    ctx24h.fillStyle = '#94a3b8';
+    ctx24h.font = isNarrow ? '600 11.5px var(--font-family)' : '10.5px var(--font-family)';
+    ctx24h.fillStyle = '#cbd5e1';
     ctx24h.textAlign = 'center';
 
     const numLabels = w < 420 ? 4 : (w < 700 ? 5 : 6);
