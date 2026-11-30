@@ -2607,6 +2607,9 @@
       const ageInfo = (ageSec !== undefined && ageSec !== null) ? ` (${ageSec}s ago)` : '';
       elHeartbeatContainer.title = `Bluetooth Link Interrupted — No response from controller${ageInfo}`;
     }
+    if (window.RenologyPowerFlow) {
+      window.RenologyPowerFlow.setOnline(isOnline);
+    }
   }
 
   // =========================================================================
@@ -2717,6 +2720,13 @@
 
         if (elWeatherStationSub) elWeatherStationSub.textContent = `EasyWeather DD85 (${data.updated_at || 'synced'})`;
 
+        if (window.RenologyPowerFlow) {
+          window.RenologyPowerFlow.updateWeather({
+            online: true,
+            solarRadWM2: latestWeatherSolarRad,
+            outdoorTempC: latestWeatherOutdoorTemp
+          });
+        }
         if (lastTelemetry) {
           updateSolarPotentialAndCurtailment(
             lastTelemetry.pv_voltage_v,
@@ -2730,6 +2740,13 @@
         // Standby or waiting for report or stale data (>15m)
         latestWeatherSolarRad = null;
         latestWeatherOutdoorTemp = null;
+        if (window.RenologyPowerFlow) {
+          window.RenologyPowerFlow.updateWeather({
+            online: false,
+            solarRadWM2: null,
+            outdoorTempC: null
+          });
+        }
         if (elSpeedoTempBoost) elSpeedoTempBoost.textContent = '';
         if (elWeatherArrayOpticalW) elWeatherArrayOpticalW.textContent = '-- W on 400W Array';
         if (elWeatherStatusBadge) {
@@ -3096,6 +3113,9 @@
         t.max_charging_power_today_w
       );
       updateHumanNarrative(t);
+      if (window.RenologyPowerFlow) {
+        window.RenologyPowerFlow.updateTelemetry(t, isFresh);
+      }
 
       // Update System Hardware
       if (elCtrlTemp) elCtrlTemp.textContent = `${t.controller_temp_c || 0}°C`;
@@ -3237,6 +3257,7 @@
     if (weatherInterval) { clearInterval(weatherInterval); weatherInterval = null; }
     if (historyInterval) { clearInterval(historyInterval); historyInterval = null; }
     if (window.RenologyNotifications) window.RenologyNotifications.setAsleep(true);
+    if (window.RenologyPowerFlow) window.RenologyPowerFlow.setAsleep(true);
   }
 
   function wakeKiosk() {
@@ -3247,6 +3268,7 @@
     if (!weatherInterval) weatherInterval = setInterval(fetchWeather, 10000);
     if (!historyInterval) historyInterval = setInterval(fetchHistory, 60000);
     if (window.RenologyNotifications) window.RenologyNotifications.setAsleep(false);
+    if (window.RenologyPowerFlow) window.RenologyPowerFlow.setAsleep(false);
     fetchStatus();
     fetchWeather();
     fetchHistory();

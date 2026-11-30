@@ -844,3 +844,40 @@ func TestHealthIAPUserIdentity(t *testing.T) {
 		t.Fatalf("expected family@sfle.ca from JWT assertion, got %d %s", rec2.Code, rec2.Body.String())
 	}
 }
+
+func TestPowerFlowAssets(t *testing.T) {
+	server, err := NewServer(ServerConfig{
+		ListenAddr: ":0",
+		CloudRelay: true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET / status = %d, want 200", rec.Code)
+	}
+	html := rec.Body.String()
+	for _, marker := range []string{`id="powerFlowSection"`, `id="powerFlowSvg"`, `id="pfVerdictBadge"`, `id="pfBattFillRect"`, `powerflow.js`} {
+		if !strings.Contains(html, marker) {
+			t.Errorf("GET / missing power-flow marker %q", marker)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/powerflow.js", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /powerflow.js status = %d, want 200", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "javascript") {
+		t.Errorf("GET /powerflow.js Content-Type = %q, want javascript", ct)
+	}
+	js := rec.Body.String()
+	for _, marker := range []string{"RenologyPowerFlow", "classifyPowerFlow"} {
+		if !strings.Contains(js, marker) {
+			t.Errorf("GET /powerflow.js missing %q", marker)
+		}
+	}
+}

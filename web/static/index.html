@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Renology">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=2.9.2">
+  <link rel="stylesheet" href="style.css?v=2.9.3">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
 </head>
 <body class="kiosk-mode">
@@ -81,6 +81,118 @@
         </div>
       </div>
     </div>
+
+    <!-- Animated Live Power-Flow Diagram -->
+    <section class="power-flow-card" id="powerFlowSection" data-flow-mode="daylight_idle" data-severity="idle" aria-label="Live Solar Power Flow Diagram">
+      <div class="pf-header">
+        <div class="pf-title-group">
+          <span class="pf-title-icon">⚡</span>
+          <span class="pf-title">LIVE POWER FLOW</span>
+          <span class="pf-hint">Tap any component for details</span>
+          <span class="pf-hint-mobile">Swipe → · Tap node</span>
+        </div>
+        <span class="pf-verdict-badge severity-idle" id="pfVerdictBadge">⛅ WAITING FOR LIVE TELEMETRY</span>
+      </div>
+
+      <div class="pf-svg-wrap">
+        <svg id="powerFlowSvg" class="pf-svg" viewBox="0 0 1160 112" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animated electrical power flow from Solar Array through Renogy Rover MPPT to 100Ah LiFePO4 Battery and Voltworks 1000W Inverter">
+          <!-- Conduit 1: Solar Array -> Rover MPPT -->
+          <g id="pfConduitPv" class="pf-conduit state-idle tone-muted">
+            <line class="pf-rail" x1="202" y1="58" x2="321" y2="58" />
+            <line id="pfFlowPv" class="pf-flow-line" x1="202" y1="58" x2="316" y2="58" />
+            <path class="pf-arrow" d="M 314 52 L 323 58 L 314 64" />
+            <rect class="pf-pill-bg" x="205" y="19" width="115" height="23" rx="11.5" />
+            <text id="pfLabelPv" class="pf-pill-text" x="262.5" y="34" text-anchor="middle">0.0V · 0W</text>
+          </g>
+
+          <!-- Conduit 2: Rover MPPT -> LiFePO4 Battery -->
+          <g id="pfConduitBatt" class="pf-conduit state-idle tone-muted">
+            <line class="pf-rail" x1="519" y1="58" x2="639" y2="58" />
+            <line id="pfFlowBatt" class="pf-flow-line" x1="519" y1="58" x2="634" y2="58" />
+            <path class="pf-arrow" d="M 632 52 L 641 58 L 632 64" />
+            <rect class="pf-pill-bg" x="520" y="19" width="120" height="23" rx="11.5" />
+            <text id="pfLabelBatt" class="pf-pill-text" x="580" y="34" text-anchor="middle">Idle · 0.0A</text>
+          </g>
+
+          <!-- Conduit 3: LiFePO4 Battery -> Voltworks Inverter / Loads -->
+          <g id="pfConduitLoad" class="pf-conduit state-standby tone-cyan">
+            <line class="pf-rail" x1="837" y1="58" x2="956" y2="58" />
+            <line id="pfFlowLoad" class="pf-flow-line" x1="837" y1="58" x2="951" y2="58" />
+            <path class="pf-arrow" d="M 949 52 L 958 58 L 949 64" />
+            <rect class="pf-pill-bg" x="838" y="19" width="119" height="23" rx="11.5" />
+            <text id="pfLabelLoad" class="pf-pill-text" x="897.5" y="34" text-anchor="middle">12V Bus · ~8W</text>
+          </g>
+
+          <!-- Node 1: 400W Solar Array -->
+          <g id="pfNodeSolar" class="pf-node tone-idle" role="button" tabindex="0" aria-pressed="false" transform="translate(8, 8)">
+            <rect class="pf-node-bg" x="0" y="0" width="192" height="96" rx="11" />
+            <!-- Vector Solar Panel + Sun -->
+            <g class="pf-icon" transform="translate(15, 16)">
+              <circle class="pf-sun-orb" cx="26" cy="4" r="5" />
+              <rect x="2" y="10" width="26" height="20" rx="2" fill="rgba(245,158,11,0.14)" stroke="currentColor" stroke-width="1.6" />
+              <line x1="10.5" y1="10" x2="10.5" y2="30" stroke="currentColor" stroke-width="1.1" opacity="0.7" />
+              <line x1="19.5" y1="10" x2="19.5" y2="30" stroke="currentColor" stroke-width="1.1" opacity="0.7" />
+              <line x1="2" y1="20" x2="28" y2="20" stroke="currentColor" stroke-width="1.1" opacity="0.7" />
+              <line x1="15" y1="30" x2="15" y2="35" stroke="currentColor" stroke-width="1.8" />
+              <line x1="9" y1="35" x2="21" y2="35" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+            </g>
+            <text class="pf-node-title" x="55" y="27">400W SOLAR</text>
+            <text id="pfSolarPrimary" class="pf-node-primary" x="55" y="52">0 W</text>
+            <text id="pfSolarSub" class="pf-node-sub" x="96" y="81" text-anchor="middle">0.0V · 0.0A</text>
+          </g>
+
+          <!-- Node 2: Renogy Rover MPPT -->
+          <g id="pfNodeMppt" class="pf-node tone-idle" role="button" tabindex="0" aria-pressed="false" transform="translate(325, 8)">
+            <rect class="pf-node-bg" x="0" y="0" width="192" height="96" rx="11" />
+            <!-- Vector MPPT Controller -->
+            <g class="pf-icon" transform="translate(15, 16)">
+              <rect x="3" y="4" width="24" height="30" rx="4" fill="rgba(56,189,248,0.12)" stroke="currentColor" stroke-width="1.6" />
+              <path d="M 16 10 L 10.5 20 H 15 L 14 28 L 20.5 18 H 16 Z" fill="currentColor" />
+              <circle class="pf-led-dot" cx="22" cy="9" r="2" />
+            </g>
+            <text class="pf-node-title" x="55" y="27">ROVER MPPT</text>
+            <text id="pfMpptPrimary" class="pf-node-primary" x="55" y="52">Standby</text>
+            <text id="pfMpptSub" class="pf-node-sub" x="96" y="81" text-anchor="middle">RNG-CTRL-RVR20</text>
+          </g>
+
+          <!-- Node 3: 100Ah LiFePO4 Battery -->
+          <g id="pfNodeBatt" class="pf-node tone-normal" role="button" tabindex="0" aria-pressed="false" transform="translate(643, 8)">
+            <rect class="pf-node-bg" x="0" y="0" width="192" height="96" rx="11" />
+            <!-- Vector Battery with Dynamic Fill -->
+            <g class="pf-icon" transform="translate(16, 12)">
+              <rect x="9" y="6" width="10" height="4" rx="1" fill="currentColor" opacity="0.85" />
+              <rect x="4" y="10" width="20" height="28" rx="3" fill="rgba(15,23,42,0.85)" stroke="currentColor" stroke-width="1.7" />
+              <rect id="pfBattFillRect" x="6.5" y="15" width="15" height="20" rx="1.5" fill="#10b981" />
+            </g>
+            <text class="pf-node-title" x="55" y="27">100Ah LFP</text>
+            <text id="pfBattPrimary" class="pf-node-primary" x="55" y="52">--%</text>
+            <text id="pfBattSub" class="pf-node-sub" x="96" y="81" text-anchor="middle">--.-V · STORAGE</text>
+          </g>
+
+          <!-- Node 4: Voltworks 1000W Inverter & Loads -->
+          <g id="pfNodeInv" class="pf-node tone-ready" role="button" tabindex="0" aria-pressed="false" transform="translate(960, 8)">
+            <rect class="pf-node-bg" x="0" y="0" width="192" height="96" rx="11" />
+            <!-- Vector Pure Sine Wave Inverter -->
+            <g class="pf-icon" transform="translate(15, 18)">
+              <rect x="2" y="4" width="26" height="24" rx="4" fill="rgba(6,182,212,0.12)" stroke="currentColor" stroke-width="1.6" />
+              <path d="M 6 16 Q 10.5 7, 15 16 T 24 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </g>
+            <text class="pf-node-title" x="54" y="27">INVERTER</text>
+            <text id="pfInvPrimary" class="pf-node-primary pf-node-primary-sm" x="54" y="51">1000W Ready</text>
+            <text id="pfInvSub" class="pf-node-sub" x="96" y="81" text-anchor="middle">~8W Tare</text>
+          </g>
+        </svg>
+      </div>
+
+      <!-- Optional Plain-English Component Inspector (shown when a node is tapped) -->
+      <div id="pfDetailBar" class="pf-detail-bar" style="display: none;">
+        <div class="pf-detail-content">
+          <strong id="pfDetailTitle" class="pf-detail-title"></strong>
+          <span id="pfDetailText" class="pf-detail-text"></span>
+        </div>
+        <button id="pfDetailClose" class="pf-detail-close" title="Close details" aria-label="Close component details">✕</button>
+      </div>
+    </section>
 
     <!-- Main Gauge & Metrics Grid -->
     <main class="dashboard-grid">
@@ -584,7 +696,8 @@
     </div>
   </div>
 
-  <script src="app.js?v=2.6.1"></script>
+  <script src="powerflow.js?v=1.0.0"></script>
+  <script src="app.js?v=2.7.0"></script>
   <script src="camera.js?v=3.1.0"></script>
   <script src="notifications.js?v=1.3.0"></script>
 </body>

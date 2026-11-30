@@ -2980,3 +2980,463 @@ body.screen-asleep *::after {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================================
+   ANIMATED LIVE POWER-FLOW DIAGRAM (SVG + GPU-COMPOSITED CSS KEYFRAMES)
+   ============================================================================ */
+.power-flow-card {
+  background: linear-gradient(180deg, rgba(17, 28, 51, 0.94) 0%, rgba(11, 18, 34, 0.96) 100%);
+  border: 1px solid var(--bg-card-border);
+  border-radius: 12px;
+  padding: 6px 14px 8px;
+  flex-shrink: 0;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.38);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.3s ease;
+}
+
+.power-flow-card[data-severity="charging"] {
+  border-color: rgba(16, 185, 129, 0.45);
+}
+
+.power-flow-card[data-severity="warning"] {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.power-flow-card[data-severity="freeze"] {
+  border-color: rgba(56, 189, 248, 0.55);
+}
+
+.power-flow-card[data-severity="fault"],
+.power-flow-card[data-severity="offline"] {
+  border-color: rgba(239, 68, 68, 0.6);
+}
+
+.pf-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.pf-title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pf-title-icon {
+  font-size: 13px;
+}
+
+.pf-title {
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #cbd5e1;
+}
+
+.pf-hint {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.pf-hint-mobile {
+  display: none;
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
+.pf-verdict-badge {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: rgba(15, 23, 42, 0.85);
+  color: #cbd5e1;
+  white-space: nowrap;
+}
+
+.pf-verdict-badge.severity-charging {
+  background: rgba(16, 185, 129, 0.16);
+  border-color: rgba(16, 185, 129, 0.55);
+  color: #6ee7b7;
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.22);
+}
+
+.pf-verdict-badge.severity-trickle {
+  background: rgba(6, 182, 212, 0.15);
+  border-color: rgba(6, 182, 212, 0.45);
+  color: #67e8f9;
+}
+
+.pf-verdict-badge.severity-curtailed {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.48);
+  color: #fde68a;
+}
+
+.pf-verdict-badge.severity-warning {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fcd34d;
+}
+
+.pf-verdict-badge.severity-freeze {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #bae6fd;
+}
+
+.pf-verdict-badge.severity-night {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(129, 140, 248, 0.4);
+  color: #c7d2fe;
+}
+
+.pf-verdict-badge.severity-fault,
+.pf-verdict-badge.severity-offline {
+  background: rgba(239, 68, 68, 0.2);
+  border-color: rgba(239, 68, 68, 0.65);
+  color: #fca5a5;
+}
+
+.pf-svg-wrap {
+  width: 100%;
+  overflow-x: auto;
+  overflow-y: hidden;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pf-svg {
+  display: block;
+  width: 100%;
+  height: 104px;
+  max-height: 112px;
+}
+
+/* SVG Component Nodes */
+.pf-node {
+  cursor: pointer;
+  outline: none;
+  color: #94a3b8;
+}
+
+.pf-node-bg {
+  fill: rgba(15, 23, 42, 0.9);
+  stroke: #233554;
+  stroke-width: 1.5;
+  transition: stroke 0.25s ease, fill 0.25s ease;
+}
+
+.pf-node:hover .pf-node-bg,
+.pf-node:focus .pf-node-bg,
+.pf-node[aria-pressed="true"] .pf-node-bg {
+  fill: rgba(23, 37, 68, 0.96);
+  stroke: #38bdf8;
+  stroke-width: 2;
+}
+
+.pf-node.tone-active { color: #fbbf24; }
+.pf-node.tone-active .pf-node-bg { stroke: rgba(245, 158, 11, 0.65); }
+
+.pf-node.tone-charging,
+.pf-node.tone-healthy,
+.pf-node.tone-float { color: #34d399; }
+.pf-node.tone-charging .pf-node-bg,
+.pf-node.tone-healthy .pf-node-bg { stroke: rgba(16, 185, 129, 0.6); }
+
+.pf-node.tone-trickle,
+.pf-node.tone-ready { color: #38bdf8; }
+.pf-node.tone-trickle .pf-node-bg { stroke: rgba(56, 189, 248, 0.5); }
+
+.pf-node.tone-standby { color: #fcd34d; }
+.pf-node.tone-standby .pf-node-bg { stroke: rgba(245, 158, 11, 0.4); }
+
+.pf-node.tone-warning { color: #fbbf24; }
+.pf-node.tone-warning .pf-node-bg { stroke: rgba(245, 158, 11, 0.8); }
+
+.pf-node.tone-freeze { color: #7dd3fc; }
+.pf-node.tone-freeze .pf-node-bg { stroke: rgba(56, 189, 248, 0.8); }
+
+.pf-node.tone-critical,
+.pf-node.tone-fault { color: #f87171; }
+.pf-node.tone-critical .pf-node-bg,
+.pf-node.tone-fault .pf-node-bg { stroke: rgba(239, 68, 68, 0.85); }
+
+.pf-node.tone-night { color: #818cf8; }
+.pf-node.tone-night .pf-node-bg { stroke: rgba(99, 102, 241, 0.35); }
+
+.pf-node.tone-offline { color: #64748b; }
+.pf-node.tone-offline .pf-node-bg { stroke: rgba(239, 68, 68, 0.45); stroke-dasharray: 4 3; }
+
+.pf-sun-orb {
+  fill: currentColor;
+  opacity: 0.9;
+}
+
+.pf-led-dot {
+  fill: currentColor;
+}
+
+.pf-node.tone-active .pf-led-dot,
+.pf-node.tone-charging .pf-led-dot {
+  animation: pf-led-pulse 1.6s infinite ease-in-out;
+}
+
+.pf-node.tone-fault .pf-node-bg {
+  animation: pf-fault-blink 1s infinite alternate;
+}
+
+.pf-node-title {
+  font-family: var(--font-family);
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  fill: #94a3b8;
+}
+
+.pf-node-primary {
+  font-family: var(--font-mono);
+  font-size: 19px;
+  font-weight: 800;
+  fill: #f8fafc;
+}
+
+.pf-node-primary-sm {
+  font-size: 15px;
+}
+
+.pf-node-sub {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  fill: #94a3b8;
+}
+
+/* SVG Animated Power Conduits */
+.pf-rail {
+  stroke: #1b2a47;
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.pf-flow-line {
+  stroke: transparent;
+  stroke-width: 4;
+  stroke-linecap: round;
+  fill: none;
+}
+
+.pf-arrow {
+  fill: none;
+  stroke: #334155;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.pf-pill-bg {
+  fill: rgba(7, 11, 20, 0.94);
+  stroke: #243757;
+  stroke-width: 1;
+}
+
+.pf-pill-text {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 700;
+  fill: #94a3b8;
+}
+
+/* Flowing Animated Conduit States (solid strokes + CSS drop-shadow avoid SVG horizontal-line zero-bbox clipping) */
+.pf-conduit.state-flowing .pf-flow-line {
+  stroke-dasharray: 11 13;
+  animation: pf-flow-dash var(--flow-dur, 1.8s) linear infinite;
+}
+
+.pf-conduit.state-flowing.tone-gold .pf-rail { stroke: rgba(245, 158, 11, 0.24); }
+.pf-conduit.state-flowing.tone-gold .pf-flow-line { stroke: #fbbf24; filter: drop-shadow(0 0 4px rgba(251, 191, 36, 0.85)); }
+.pf-conduit.state-flowing.tone-gold .pf-arrow { stroke: #fbbf24; }
+.pf-conduit.state-flowing.tone-gold .pf-pill-bg { stroke: rgba(245, 158, 11, 0.55); }
+.pf-conduit.state-flowing.tone-gold .pf-pill-text { fill: #fde68a; }
+
+.pf-conduit.state-flowing.tone-emerald .pf-rail { stroke: rgba(16, 185, 129, 0.24); }
+.pf-conduit.state-flowing.tone-emerald .pf-flow-line { stroke: #34d399; filter: drop-shadow(0 0 4px rgba(52, 211, 153, 0.85)); }
+.pf-conduit.state-flowing.tone-emerald .pf-arrow { stroke: #34d399; }
+.pf-conduit.state-flowing.tone-emerald .pf-pill-bg { stroke: rgba(16, 185, 129, 0.58); }
+.pf-conduit.state-flowing.tone-emerald .pf-pill-text { fill: #6ee7b7; }
+
+.pf-conduit.state-flowing.tone-cyan .pf-rail { stroke: rgba(56, 189, 248, 0.24); }
+.pf-conduit.state-flowing.tone-cyan .pf-flow-line { stroke: #38bdf8; filter: drop-shadow(0 0 4px rgba(56, 189, 248, 0.85)); }
+.pf-conduit.state-flowing.tone-cyan .pf-arrow { stroke: #38bdf8; }
+.pf-conduit.state-flowing.tone-cyan .pf-pill-bg { stroke: rgba(56, 189, 248, 0.55); }
+.pf-conduit.state-flowing.tone-cyan .pf-pill-text { fill: #7dd3fc; }
+
+.pf-conduit.state-flowing.tone-warning .pf-rail { stroke: rgba(245, 158, 11, 0.22); }
+.pf-conduit.state-flowing.tone-warning .pf-flow-line { stroke: #f59e0b; filter: drop-shadow(0 0 4px rgba(245, 158, 11, 0.8)); }
+.pf-conduit.state-flowing.tone-warning .pf-arrow { stroke: #f59e0b; }
+.pf-conduit.state-flowing.tone-warning .pf-pill-bg { stroke: rgba(245, 158, 11, 0.6); }
+.pf-conduit.state-flowing.tone-warning .pf-pill-text { fill: #fcd34d; }
+
+/* Standby / Curtailed / Blocked / Fault Conduit States */
+.pf-conduit.state-curtailed .pf-rail { stroke: rgba(16, 185, 129, 0.35); }
+.pf-conduit.state-curtailed .pf-arrow { stroke: rgba(16, 185, 129, 0.65); }
+.pf-conduit.state-curtailed .pf-pill-bg { stroke: rgba(16, 185, 129, 0.45); }
+.pf-conduit.state-curtailed .pf-pill-text { fill: #a7f3d0; }
+
+.pf-conduit.state-curtailed.tone-gold .pf-rail { stroke: rgba(245, 158, 11, 0.38); }
+.pf-conduit.state-curtailed.tone-gold .pf-arrow { stroke: rgba(245, 158, 11, 0.7); }
+.pf-conduit.state-curtailed.tone-gold .pf-pill-bg { stroke: rgba(245, 158, 11, 0.48); }
+.pf-conduit.state-curtailed.tone-gold .pf-pill-text { fill: #fde68a; }
+
+.pf-conduit.state-curtailed.tone-freeze .pf-rail { stroke: rgba(56, 189, 248, 0.38); }
+.pf-conduit.state-curtailed.tone-freeze .pf-arrow { stroke: rgba(56, 189, 248, 0.7); }
+.pf-conduit.state-curtailed.tone-freeze .pf-pill-bg { stroke: rgba(56, 189, 248, 0.52); }
+.pf-conduit.state-curtailed.tone-freeze .pf-pill-text { fill: #bae6fd; }
+
+.pf-conduit.state-standby .pf-rail { stroke: rgba(6, 182, 212, 0.32); }
+.pf-conduit.state-standby .pf-arrow { stroke: rgba(56, 189, 248, 0.55); }
+.pf-conduit.state-standby .pf-pill-text { fill: #94a3b8; }
+
+.pf-conduit.state-standby-night .pf-flow-line {
+  stroke: #818cf8;
+  stroke-dasharray: 6 18;
+  opacity: 0.75;
+  animation: pf-flow-dash var(--flow-dur, 4.8s) linear infinite;
+}
+.pf-conduit.state-standby-night .pf-arrow { stroke: #818cf8; }
+.pf-conduit.state-standby-night .pf-pill-bg { stroke: rgba(129, 140, 248, 0.45); }
+.pf-conduit.state-standby-night .pf-pill-text { fill: #c7d2fe; }
+
+.pf-conduit.state-warning .pf-rail {
+  stroke: rgba(245, 158, 11, 0.65);
+  stroke-width: 4;
+  stroke-dasharray: 6 6;
+}
+.pf-conduit.state-warning .pf-arrow { stroke: rgba(245, 158, 11, 0.8); }
+.pf-conduit.state-warning .pf-pill-bg { stroke: rgba(245, 158, 11, 0.65); }
+.pf-conduit.state-warning .pf-pill-text { fill: #fcd34d; }
+
+.pf-conduit.state-blocked .pf-rail {
+  stroke: rgba(56, 189, 248, 0.75);
+  stroke-width: 4;
+  stroke-dasharray: 5 5;
+}
+.pf-conduit.state-blocked .pf-arrow { stroke: rgba(56, 189, 248, 0.8); }
+.pf-conduit.state-blocked .pf-pill-bg { stroke: rgba(56, 189, 248, 0.7); }
+.pf-conduit.state-blocked .pf-pill-text { fill: #bae6fd; }
+
+.pf-conduit.state-fault .pf-rail {
+  stroke: rgba(239, 68, 68, 0.75);
+  stroke-width: 4;
+  stroke-dasharray: 5 5;
+}
+.pf-conduit.state-fault .pf-arrow { stroke: rgba(239, 68, 68, 0.85); }
+.pf-conduit.state-fault .pf-pill-bg { stroke: rgba(239, 68, 68, 0.7); }
+.pf-conduit.state-fault .pf-pill-text { fill: #fca5a5; }
+
+/* Plain-English Component Inspector Bar */
+.pf-detail-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(15, 23, 42, 0.92);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 12px;
+}
+
+.pf-detail-content {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  line-height: 1.4;
+}
+
+.pf-detail-title {
+  color: #f8fafc;
+  font-size: 12px;
+}
+
+.pf-detail-text {
+  color: #cbd5e1;
+}
+
+.pf-detail-close {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 2px 5px;
+}
+
+.pf-detail-close:hover {
+  color: #fff;
+}
+
+@keyframes pf-flow-dash {
+  from { stroke-dashoffset: 48; }
+  to   { stroke-dashoffset: 0; }
+}
+
+@keyframes pf-led-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+@keyframes pf-fault-blink {
+  from { stroke: rgba(239, 68, 68, 0.45); }
+  to   { stroke: rgba(239, 68, 68, 1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pf-flow-line,
+  .pf-led-dot,
+  .pf-node.tone-fault .pf-node-bg {
+    animation: none !important;
+  }
+}
+
+/* Compact vertical tuning on locked 100vh kiosk/desktop screens */
+@media (min-width: 1200px) and (min-height: 760px) {
+  .power-flow-card {
+    padding: 5px 12px 6px;
+  }
+  .pf-svg {
+    height: 94px;
+  }
+}
+
+/* Responsive mobile layout (Pixel 9 / Chrome App) */
+@media (max-width: 767px) {
+  .power-flow-card {
+    padding: 8px 10px;
+    gap: 6px;
+  }
+  .pf-hint {
+    display: none;
+  }
+  .pf-hint-mobile {
+    display: inline;
+  }
+  .pf-verdict-badge {
+    font-size: 10.5px;
+    white-space: normal;
+    line-height: 1.3;
+  }
+  .pf-svg {
+    min-width: 760px;
+    height: 84px;
+  }
+}

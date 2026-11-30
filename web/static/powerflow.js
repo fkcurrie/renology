@@ -1,0 +1,518 @@
+// ============================================================================
+// Renology Animated Live Power-Flow Diagram Engine
+// Pure Vanilla JS — Zero External Dependencies — CSS-Composited SVG Flow
+// ============================================================================
+(function (root) {
+  'use strict';
+
+  function num(val, fallback) {
+    const n = Number(val);
+    return Number.isFinite(n) ? n : (fallback || 0);
+  }
+
+  function flowDurationSec(watts, minDur, maxDur, fullScaleW) {
+    if (watts <= 0) return 0;
+    const ratio = Math.min(1, Math.max(0, watts / fullScaleW));
+    // Non-linear ease so trickle (10W) is noticeably calm while 200W+ zips smoothly
+    const eased = Math.pow(ratio, 0.55);
+    return Number((maxDur - eased * (maxDur - minDur)).toFixed(2));
+  }
+
+  function fmtStarlinkHours(socPct) {
+    const usableWh = Math.round((Math.max(0, Math.min(100, socPct)) / 100) * 1280);
+    const hrs = usableWh / 58; // 50W Starlink + 8W Voltworks tare
+    if (hrs <= 0) return '0h';
+    if (hrs < 1) return `~${Math.round(hrs * 60)}m`;
+    if (hrs >= 48) return `~${(hrs / 24).toFixed(1)}d`;
+    return `~${hrs.toFixed(1)}h`;
+  }
+
+  /**
+   * Pure state classifier for the 4-node solar electrical schematic.
+   * Exported for deterministic Node.js unit testing as well as live browser rendering.
+   */
+  function classifyPowerFlow(telemetry, weather, isOnline) {
+    const t = telemetry || {};
+    const w = weather || {};
+    const online = isOnline !== false;
+
+    const pvV = num(t.pv_voltage_v, 0);
+    const pvA = num(t.pv_current_a, 0);
+    const pvW = Math.round(num(t.pv_power_w, 0));
+    const battV = num(t.battery_voltage_v, 0);
+    const battA = num(t.battery_current_a, 0);
+    const battW = num(t.battery_power_w, 0);
+    const roverSoc = Math.round(num(t.battery_soc_percent, 0));
+    const lfpSoc = t.battery_lfp_soc_percent != null ? Math.round(num(t.battery_lfp_soc_percent, roverSoc)) : roverSoc;
+    const battTemp = t.battery_temp_c != null ? num(t.battery_temp_c, 0) : null;
+    const ctrlTemp = t.controller_temp_c != null ? num(t.controller_temp_c, 0) : null;
+    const hasTemp = battTemp !== null && (battTemp !== 0 || (ctrlTemp !== null && ctrlTemp !== 0) || Boolean(t.mac_address));
+    const chargeStatus = String(t.charging_status || 'Standby');
+    const loadStatus = String(t.load_status || 'Off');
+    const loadW = Math.round(num(t.load_power_w, 0));
+    const loadA = num(t.load_current_a, 0);
+    const faultCode = num(t.fault_code, 0);
+    const faultDescs = Array.isArray(t.fault_descriptions) ? t.fault_descriptions : [];
+    const solarRad = (w.online && w.solarRadWM2 != null && Number.isFinite(Number(w.solarRadWM2)))
+      ? Number(w.solarRadWM2)
+      : null;
+
+    const effectiveChargeW = battW > 0.5 ? Math.round(battW) : pvW;
+    const effectiveChargeA = battA > 0.01 ? battA : (battV > 5 ? pvW / battV : 0);
+    const isLowLfpReserve = battV > 5 && battV <= 12.5;
+    const isFreezeLockout = hasTemp && battV > 5 && battTemp <= 0;
+    const isHarvestAnomaly = solarRad !== null && solarRad >= 200 && battV > 5 && battV < 13.4 && pvW < 20;
+    const isTankFull = lfpSoc >= 95 || battV >= 13.4;
+    const isMovingPower = pvW >= 1 || battA >= 0.08 || battW >= 1;
+
+    // Default neutral state
+    let mode = 'daylight_idle';
+    let severity = 'idle';
+    let verdict = `⛅ LOW LIGHT — PANELS READY (${pvV.toFixed(1)}V · 0W)`;
+
+    // Conduit descriptors: { state: 'flowing'|'idle'|'curtailed'|'blocked'|'warning'|'fault'|'standby'|'standby-night', tone, durSec, label }
+    let pvConduit = { state: 'idle', tone: 'muted', durSec: 0, label: `${pvV.toFixed(1)}V · 0W` };
+    let battConduit = { state: 'idle', tone: 'muted', durSec: 0, label: 'Idle · 0.0A' };
+    let loadConduit = { state: 'standby', tone: 'cyan', durSec: 4.5, label: '12V Bus · ~8W' };
+
+    let solarTone = 'idle';
+    let mpptTone = 'idle';
+    let battTone = isLowLfpReserve ? 'critical' : (lfpSoc >= 85 ? 'healthy' : (lfpSoc <= 25 ? 'warning' : 'normal'));
+    let invTone = 'ready';
+
+    if (!online) {
+      mode = 'offline';
+      severity = 'offline';
+      verdict = '📡 LINK OFFLINE — LAST KNOWN STATE';
+      pvConduit = { state: 'idle', tone: 'offline', durSec: 0, label: 'Link Stale' };
+      battConduit = { state: 'idle', tone: 'offline', durSec: 0, label: 'Link Stale' };
+      loadConduit = { state: 'idle', tone: 'offline', durSec: 0, label: 'Last Known' };
+      solarTone = 'offline';
+      mpptTone = 'offline';
+      invTone = 'offline';
+    } else if (faultCode !== 0) {
+      mode = 'fault';
+      severity = 'fault';
+      const hex = '0x' + faultCode.toString(16).toUpperCase();
+      verdict = `⚠️ CONTROLLER FAULT (${hex})`;
+      pvConduit = { state: 'fault', tone: 'fault', durSec: 0, label: 'Fault Halted' };
+      battConduit = { state: 'fault', tone: 'fault', durSec: 0, label: 'Check Rover' };
+      solarTone = 'warning';
+      mpptTone = 'fault';
+    } else if (isFreezeLockout) {
+      mode = 'freeze_lockout';
+      severity = 'freeze';
+      verdict = `❄️ FREEZE GUARD (${battTemp}°C) — CHARGING BLOCKED`;
+      pvConduit = pvW > 0
+        ? { state: 'warning', tone: 'warning', durSec: 2.8, label: `${pvW}W · Check Cutoff` }
+        : { state: 'curtailed', tone: 'freeze', durSec: 0, label: `${pvV.toFixed(1)}V · Standby` };
+      battConduit = { state: 'blocked', tone: 'freeze', durSec: 0, label: `❄️ Locked (${battTemp}°C)` };
+      solarTone = pvV >= 16 ? 'standby' : 'night';
+      mpptTone = 'freeze';
+      battTone = 'freeze';
+    } else if (isHarvestAnomaly) {
+      mode = 'harvest_anomaly';
+      severity = 'warning';
+      verdict = `⚠️ SUN PRESENT (${Math.round(solarRad)} W/m²) — ONLY ${pvW}W (CHECK PANELS)`;
+      pvConduit = { state: 'warning', tone: 'warning', durSec: 0, label: `⚠️ ${Math.round(solarRad)} W/m² → ${pvW}W` };
+      battConduit = effectiveChargeA >= 0.1
+        ? { state: 'flowing', tone: 'warning', durSec: 3.4, label: `+${effectiveChargeA.toFixed(1)}A Trickle` }
+        : { state: 'warning', tone: 'warning', durSec: 0, label: 'No Charge · 0.0A' };
+      solarTone = 'warning';
+      mpptTone = 'warning';
+    } else if (isTankFull && pvV >= 16 && pvW < 25 && (chargeStatus === 'Floating' || chargeStatus === 'Deactivated' || effectiveChargeA < 0.4)) {
+      if (pvW >= 5 || effectiveChargeA >= 0.25) {
+        mode = 'float_maintaining';
+        severity = 'curtailed';
+        verdict = `☀️ BATTERY FULL (${lfpSoc}%) — FLOAT TOP-UP (+${effectiveChargeW}W)`;
+        pvConduit = { state: 'flowing', tone: 'gold', durSec: 3.6, label: `⚡ ${pvW}W Float` };
+        battConduit = { state: 'flowing', tone: 'emerald', durSec: 3.6, label: `+${effectiveChargeA.toFixed(1)}A Float` };
+        solarTone = 'standby';
+        mpptTone = 'float';
+      } else {
+        mode = 'full_curtailed';
+        severity = 'curtailed';
+        verdict = `☀️ BATTERY FULL (${lfpSoc}%) — SOLAR ON STANDBY`;
+        pvConduit = { state: 'curtailed', tone: 'gold', durSec: 0, label: `${pvV.toFixed(1)}V Ready · 0W` };
+        battConduit = { state: 'curtailed', tone: 'emerald', durSec: 0, label: '✓ Full · Standby' };
+        solarTone = 'standby';
+        mpptTone = 'float';
+      }
+    } else if (isMovingPower) {
+      const dur = flowDurationSec(Math.max(pvW, effectiveChargeW), 0.75, 3.4, 240);
+      if (pvW >= 120 || effectiveChargeW >= 120) {
+        mode = 'charging_high';
+        severity = 'charging';
+        verdict = `⚡ HIGH SOLAR CHARGE (+${effectiveChargeW}W · +${effectiveChargeA.toFixed(1)}A)`;
+        solarTone = 'active';
+        mpptTone = 'active';
+      } else if (pvW >= 25 || effectiveChargeW >= 25) {
+        mode = 'charging_active';
+        severity = 'charging';
+        verdict = `⚡ CHARGING BATTERY (+${effectiveChargeW}W · +${effectiveChargeA.toFixed(1)}A)`;
+        solarTone = 'active';
+        mpptTone = 'active';
+      } else {
+        mode = 'charging_trickle';
+        severity = 'trickle';
+        verdict = `⛅ TRICKLE CHARGE (+${effectiveChargeW}W · +${effectiveChargeA.toFixed(1)}A)`;
+        solarTone = 'trickle';
+        mpptTone = 'trickle';
+      }
+      pvConduit = {
+        state: 'flowing',
+        tone: mode === 'charging_trickle' ? 'cyan' : 'gold',
+        durSec: dur,
+        label: `⚡ ${pvW}W · ${pvA.toFixed(1)}A`
+      };
+      battConduit = {
+        state: 'flowing',
+        tone: 'emerald',
+        durSec: dur,
+        label: `+${effectiveChargeA.toFixed(1)}A · +${effectiveChargeW}W`
+      };
+      if (!isLowLfpReserve) battTone = 'charging';
+    } else if (pvV < 10 && pvW === 0) {
+      mode = 'night_battery';
+      severity = 'night';
+      verdict = isLowLfpReserve
+        ? `🪫 LOW LFP RESERVE (${battV.toFixed(2)}V · ~${lfpSoc}%) — NIGHT STANDBY`
+        : `🌙 NIGHT — RUNNING ON BATTERY (${lfpSoc}% · ${battV.toFixed(1)}V)`;
+      pvConduit = { state: 'idle', tone: 'night', durSec: 0, label: 'Asleep · 0W' };
+      battConduit = { state: 'idle', tone: 'night', durSec: 0, label: 'Idle · 0.0A' };
+      solarTone = 'night';
+      mpptTone = 'night';
+    } else {
+      mode = 'daylight_idle';
+      severity = isLowLfpReserve ? 'warning' : 'idle';
+      verdict = isLowLfpReserve
+        ? `🪫 LOW LFP RESERVE (${battV.toFixed(2)}V) — PANELS AT ${pvV.toFixed(1)}V · 0W`
+        : `⛅ LOW SUN — PANELS READY (${pvV.toFixed(1)}V · 0W)`;
+      pvConduit = { state: 'idle', tone: 'muted', durSec: 0, label: `${pvV.toFixed(1)}V · 0W` };
+      battConduit = { state: 'idle', tone: 'muted', durSec: 0, label: 'Idle · 0.0A' };
+      solarTone = 'standby';
+      mpptTone = 'idle';
+    }
+
+    // Battery -> Inverter / DC Loads conduit (independent of solar charging)
+    if (online) {
+      if (loadW > 0 || loadStatus.toLowerCase() === 'on') {
+        const lDur = flowDurationSec(Math.max(loadW, 10), 0.9, 3.2, 180);
+        loadConduit = {
+          state: 'flowing',
+          tone: 'cyan',
+          durSec: lDur,
+          label: `⚡ ${loadW}W DC (${loadA.toFixed(1)}A)`
+        };
+        invTone = 'active';
+      } else if (mode === 'night_battery') {
+        loadConduit = {
+          state: 'standby-night',
+          tone: 'indigo',
+          durSec: 4.8,
+          label: 'On Battery · ~8W'
+        };
+        invTone = 'ready';
+      } else {
+        loadConduit = {
+          state: 'standby',
+          tone: 'cyan',
+          durSec: 0,
+          label: '12V Bus · ~8W'
+        };
+        invTone = 'ready';
+      }
+    }
+
+    // Step-down conversion summary for MPPT node
+    const mpptSub = (pvV >= 15 && battV > 5 && isMovingPower)
+      ? `${pvV.toFixed(0)}V → ${battV.toFixed(1)}V`
+      : (ctrlTemp !== null && hasTemp ? `${ctrlTemp}°C · ${t.model || 'Rover MPPT'}` : (t.model || 'Rover MPPT'));
+
+    const solarSub = solarRad !== null
+      ? `${pvV.toFixed(1)}V · ${pvA.toFixed(1)}A · ${Math.round(solarRad)} W/m²`
+      : `${pvV.toFixed(1)}V · ${pvA.toFixed(1)}A`;
+
+    const battStateTag = isFreezeLockout
+      ? 'FREEZE LOCK'
+      : (isLowLfpReserve
+        ? 'LOW LFP'
+        : (battConduit.state === 'flowing'
+          ? 'CHARGING'
+          : (isTankFull ? 'FULL' : 'STORAGE')));
+
+    const battSub = `${battV.toFixed(2)}V · ${hasTemp ? `${battTemp}°C · ` : ''}${battStateTag}`;
+    const invPrimary = loadW > 0 ? `${loadW} W DC` : '1000W Ready';
+    const invSub = loadW > 0
+      ? `DC Port On · ~${fmtStarlinkHours(lfpSoc)} Starlink`
+      : `~8W Tare · ${fmtStarlinkHours(lfpSoc)} Starlink`;
+
+    // Plain-English interactive inspector details per component
+    const faultDetail = faultDescs.length ? faultDescs.join(', ') : `Code 0x${faultCode.toString(16).toUpperCase()}`;
+    const details = {
+      solar: !online
+        ? 'Bluetooth telemetry from the solar shed is currently stale; showing the last received panel metrics.'
+        : isHarvestAnomaly
+          ? `Weather station measures ${Math.round(solarRad)} W/m² of sunlight, yet the 400W 2S2P array is only outputting ${pvW}W (${pvV.toFixed(1)}V). Check panels for snow, wet leaves, or tree shading.`
+          : mode === 'full_curtailed'
+            ? `Your 400W 2S2P array has ${pvV.toFixed(1)}V of open-circuit sunshine ready, but the battery is full (${lfpSoc}%), so the MPPT controller is holding current near 0A on standby.`
+            : isMovingPower
+              ? `Your 4x 100W (2S2P) array is generating ${pvW}W (${pvV.toFixed(1)}V at ${pvA.toFixed(2)}A)${solarRad !== null ? ` under ${Math.round(solarRad)} W/m² of sunlight` : ''} and feeding it into the Rover MPPT.`
+              : `Panels are currently producing 0W (${pvV.toFixed(1)}V)${solarRad !== null ? ` with ${Math.round(solarRad)} W/m² measured outdoors` : ''}.`,
+
+      mppt: faultCode !== 0
+        ? `Renogy Rover MPPT reports an active hardware fault: ${faultDetail}. Charging is paused until cleared.`
+        : isFreezeLockout
+          ? `Battery temperature is ${battTemp}°C (≤ 0°C). LiFePO4 cells should not be charged below freezing to prevent lithium plating.`
+          : isMovingPower
+            ? `Renogy Rover (${chargeStatus}) is stepping ${pvV.toFixed(1)}V solar DC down to ${battV.toFixed(2)}V and pushing +${effectiveChargeA.toFixed(2)}A (+${effectiveChargeW}W) into the battery bank${hasTemp ? ` (controller ${ctrlTemp}°C)` : ''}.`
+            : `Renogy Rover (${chargeStatus}) is currently resting with 0A flowing into the battery${hasTemp ? ` (controller ${ctrlTemp}°C)` : ''}.`,
+
+      battery: isFreezeLockout
+        ? `100Ah LiFePO4 bank is at ${lfpSoc}% (${battV.toFixed(2)}V) and ${battTemp}°C — freeze guard active.`
+        : isLowLfpReserve
+          ? `100Ah LiFePO4 bank is at ${battV.toFixed(2)}V (~${lfpSoc}% calibrated LFP curve; Rover estimates ${roverSoc}%). Near the lower voltage knee — conserve load until ≥ 13.2V.`
+          : battConduit.state === 'flowing'
+            ? `100Ah LiFePO4 bank (${lfpSoc}% · ${battV.toFixed(2)}V) is actively receiving +${effectiveChargeA.toFixed(2)}A (+${effectiveChargeW}W) of charge${hasTemp ? ` at ${battTemp}°C` : ''}.`
+            : `100Ah LiFePO4 bank holds ~${Math.round((lfpSoc / 100) * 1280).toLocaleString()} Wh (${lfpSoc}% · ${battV.toFixed(2)}V${hasTemp ? ` · ${battTemp}°C` : ''}). No charging current is entering right now.`,
+
+      inverter: loadW > 0
+        ? `Rover DC load output is active at ${loadW}W (${loadA.toFixed(2)}A). Voltworks 1000W pure sine wave inverter is connected directly to the 12V LiFePO4 bank.`
+        : `Voltworks 1000W pure sine wave inverter (~8W idle tare) connects directly to the 12V LiFePO4 posts without a shunt, so AC appliance draw is not metered individually. Estimated Starlink (50W) runtime on current reserve: ${fmtStarlinkHours(lfpSoc)}.`
+    };
+
+    return {
+      mode,
+      severity,
+      verdict,
+      isMovingPower,
+      lfpSoc,
+      nodes: {
+        solar: { tone: solarTone, primary: `${pvW} W`, sub: solarSub },
+        mppt: { tone: mpptTone, primary: faultCode !== 0 ? 'FAULT' : chargeStatus, sub: mpptSub },
+        battery: { tone: battTone, primary: `${lfpSoc}%`, sub: battSub, fillPct: Math.max(0, Math.min(100, lfpSoc)) },
+        inverter: { tone: invTone, primary: invPrimary, sub: invSub }
+      },
+      conduits: {
+        pvToMppt: pvConduit,
+        mpptToBatt: battConduit,
+        battToInv: loadConduit
+      },
+      details
+    };
+  }
+
+  // Export for Node.js unit testing when required outside a browser
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { classifyPowerFlow, flowDurationSec };
+    if (typeof document === 'undefined') return;
+  }
+
+  // =========================================================================
+  // BROWSER SVG RENDERER
+  // =========================================================================
+  const elSection = document.getElementById('powerFlowSection');
+  if (!elSection) return;
+
+  const elVerdict = document.getElementById('pfVerdictBadge');
+  const elDetailBar = document.getElementById('pfDetailBar');
+  const elDetailTitle = document.getElementById('pfDetailTitle');
+  const elDetailText = document.getElementById('pfDetailText');
+  const elDetailClose = document.getElementById('pfDetailClose');
+
+  // Nodes
+  const elNodeSolar = document.getElementById('pfNodeSolar');
+  const elNodeMppt = document.getElementById('pfNodeMppt');
+  const elNodeBatt = document.getElementById('pfNodeBatt');
+  const elNodeInv = document.getElementById('pfNodeInv');
+
+  const elSolarPrimary = document.getElementById('pfSolarPrimary');
+  const elSolarSub = document.getElementById('pfSolarSub');
+  const elMpptPrimary = document.getElementById('pfMpptPrimary');
+  const elMpptSub = document.getElementById('pfMpptSub');
+  const elBattPrimary = document.getElementById('pfBattPrimary');
+  const elBattSub = document.getElementById('pfBattSub');
+  const elBattFillRect = document.getElementById('pfBattFillRect');
+  const elInvPrimary = document.getElementById('pfInvPrimary');
+  const elInvSub = document.getElementById('pfInvSub');
+
+  // Conduits
+  const conduitsDOM = {
+    pvToMppt: {
+      group: document.getElementById('pfConduitPv'),
+      flow: document.getElementById('pfFlowPv'),
+      label: document.getElementById('pfLabelPv')
+    },
+    mpptToBatt: {
+      group: document.getElementById('pfConduitBatt'),
+      flow: document.getElementById('pfFlowBatt'),
+      label: document.getElementById('pfLabelBatt')
+    },
+    battToInv: {
+      group: document.getElementById('pfConduitLoad'),
+      flow: document.getElementById('pfFlowLoad'),
+      label: document.getElementById('pfLabelLoad')
+    }
+  };
+
+  let latestTelemetry = null;
+  let latestWeather = { online: false, solarRadWM2: null, outdoorTempC: null };
+  let latestOnline = true;
+  let latestState = null;
+  let selectedNode = null;
+  let isAsleep = false;
+
+  const nodeTitles = {
+    solar: '☀️ 400W Solar Array (4×100W 2S2P)',
+    mppt: '⚡ Renogy Rover MPPT Charge Controller',
+    battery: '🔋 100Ah LiFePO4 Battery Bank (1,280 Wh)',
+    inverter: '🔌 Voltworks 1000W Pure Sine Inverter & Loads'
+  };
+
+  function setSVGClass(el, base, tone) {
+    if (!el) return;
+    el.setAttribute('class', `${base} tone-${tone}`);
+  }
+
+  function applyConduit(dom, cfg) {
+    if (!dom || !dom.group) return;
+    dom.group.setAttribute('class', `pf-conduit state-${cfg.state} tone-${cfg.tone}`);
+    if (dom.flow) {
+      if (cfg.durSec > 0) {
+        dom.flow.style.setProperty('--flow-dur', `${cfg.durSec}s`);
+      } else {
+        dom.flow.style.removeProperty('--flow-dur');
+      }
+    }
+    if (dom.label) {
+      dom.label.textContent = cfg.label;
+    }
+  }
+
+  function renderDetailBar() {
+    if (!elDetailBar) return;
+    if (!selectedNode || !latestState) {
+      elDetailBar.style.display = 'none';
+      return;
+    }
+    elDetailBar.style.display = 'flex';
+    if (elDetailTitle) elDetailTitle.textContent = nodeTitles[selectedNode] || selectedNode;
+    if (elDetailText) elDetailText.textContent = latestState.details[selectedNode] || '';
+  }
+
+  function render() {
+    if (isAsleep || !latestTelemetry) return;
+    const st = classifyPowerFlow(latestTelemetry, latestWeather, latestOnline);
+    latestState = st;
+
+    elSection.setAttribute('data-flow-mode', st.mode);
+    elSection.setAttribute('data-severity', st.severity);
+
+    if (elVerdict) {
+      elVerdict.textContent = st.verdict;
+      elVerdict.className = `pf-verdict-badge severity-${st.severity}`;
+    }
+
+    // Update 4 component nodes
+    setSVGClass(elNodeSolar, 'pf-node', st.nodes.solar.tone);
+    setSVGClass(elNodeMppt, 'pf-node', st.nodes.mppt.tone);
+    setSVGClass(elNodeBatt, 'pf-node', st.nodes.battery.tone);
+    setSVGClass(elNodeInv, 'pf-node', st.nodes.inverter.tone);
+
+    if (elSolarPrimary) elSolarPrimary.textContent = st.nodes.solar.primary;
+    if (elSolarSub) elSolarSub.textContent = st.nodes.solar.sub;
+    if (elMpptPrimary) {
+      elMpptPrimary.textContent = st.nodes.mppt.primary;
+      elMpptPrimary.setAttribute(
+        'class',
+        st.nodes.mppt.primary.length > 7 ? 'pf-node-primary pf-node-primary-sm' : 'pf-node-primary'
+      );
+    }
+    if (elMpptSub) elMpptSub.textContent = st.nodes.mppt.sub;
+    if (elBattPrimary) elBattPrimary.textContent = st.nodes.battery.primary;
+    if (elBattSub) elBattSub.textContent = st.nodes.battery.sub;
+    if (elInvPrimary) elInvPrimary.textContent = st.nodes.inverter.primary;
+    if (elInvSub) elInvSub.textContent = st.nodes.inverter.sub;
+
+    // Dynamic battery SVG fill bar (inner battery cavity spans y=13..35, height 22)
+    if (elBattFillRect) {
+      const maxH = 22;
+      const h = Math.max(2, Math.round((st.nodes.battery.fillPct / 100) * maxH));
+      const y = 35 - h;
+      elBattFillRect.setAttribute('y', String(y));
+      elBattFillRect.setAttribute('height', String(h));
+      let fillCol = '#10b981';
+      if (st.nodes.battery.tone === 'freeze') fillCol = '#38bdf8';
+      else if (st.nodes.battery.tone === 'critical') fillCol = '#ef4444';
+      else if (st.nodes.battery.tone === 'warning') fillCol = '#f59e0b';
+      elBattFillRect.setAttribute('fill', fillCol);
+    }
+
+    // Update 3 animated conduits
+    applyConduit(conduitsDOM.pvToMppt, st.conduits.pvToMppt);
+    applyConduit(conduitsDOM.mpptToBatt, st.conduits.mpptToBatt);
+    applyConduit(conduitsDOM.battToInv, st.conduits.battToInv);
+
+    renderDetailBar();
+  }
+
+  function toggleNodeDetail(nodeKey) {
+    selectedNode = (selectedNode === nodeKey) ? null : nodeKey;
+    [
+      [elNodeSolar, 'solar'],
+      [elNodeMppt, 'mppt'],
+      [elNodeBatt, 'battery'],
+      [elNodeInv, 'inverter']
+    ].forEach(([el, key]) => {
+      if (el) el.setAttribute('aria-pressed', selectedNode === key ? 'true' : 'false');
+    });
+    renderDetailBar();
+  }
+
+  [
+    [elNodeSolar, 'solar'],
+    [elNodeMppt, 'mppt'],
+    [elNodeBatt, 'battery'],
+    [elNodeInv, 'inverter']
+  ].forEach(([el, key]) => {
+    if (!el) return;
+    el.addEventListener('click', () => toggleNodeDetail(key));
+    el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggleNodeDetail(key);
+      }
+    });
+  });
+
+  if (elDetailClose) {
+    elDetailClose.addEventListener('click', () => toggleNodeDetail(null));
+  }
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && selectedNode) {
+      toggleNodeDetail(null);
+    }
+  });
+
+  root.RenologyPowerFlow = {
+    classifyPowerFlow,
+    updateTelemetry(t, isOnline) {
+      latestTelemetry = t;
+      if (typeof isOnline === 'boolean') latestOnline = isOnline;
+      render();
+    },
+    updateWeather(w) {
+      latestWeather = Object.assign({ online: false, solarRadWM2: null, outdoorTempC: null }, w || {});
+      render();
+    },
+    setOnline(isOnline) {
+      latestOnline = Boolean(isOnline);
+      render();
+    },
+    setAsleep(asleep) {
+      isAsleep = Boolean(asleep);
+      if (!isAsleep) render();
+    }
+  };
+})(typeof window !== 'undefined' ? window : globalThis);
