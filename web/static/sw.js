@@ -15,7 +15,7 @@ self.addEventListener('fetch', (event) => {
     url.origin === self.location.origin &&
     (url.pathname === '/icon-192.png' || url.pathname === '/icon-512.png')
   ) {
-    event.respondWith(fetch(event.request, { credentials: 'same-origin' }));
+    event.respondWith(fetch(event.request, { credentials: 'include' }));
   }
 });
 

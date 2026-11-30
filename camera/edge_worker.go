@@ -18,6 +18,7 @@ type EdgeWorker struct {
 	cloudURL   string
 	cloudToken string
 	pipeline   *Pipeline
+	transport  http.RoundTripper
 	httpClient *http.Client
 }
 
@@ -40,6 +41,16 @@ func NewEdgeWorker(cloudURL, token string, pipeline *Pipeline) *EdgeWorker {
 			Timeout: 35 * time.Second,
 		},
 	}
+}
+
+// SetTransport configures a custom RoundTripper (e.g., Google Cloud IAP OIDC
+// authentication) for both control polling and live fMP4 ingress streaming.
+func (w *EdgeWorker) SetTransport(tr http.RoundTripper) {
+	if tr == nil {
+		return
+	}
+	w.transport = tr
+	w.httpClient.Transport = tr
 }
 
 // Start begins the edge worker loop. It blocks until ctx is canceled.
@@ -234,7 +245,8 @@ func (w *EdgeWorker) streamToCloud(ctx context.Context) error {
 
 	// Use streaming HTTP client without aggressive timeout
 	streamClient := &http.Client{
-		Timeout: 0, // Keep connection open as long as streaming persists
+		Timeout:   0, // Keep connection open as long as streaming persists
+		Transport: w.transport,
 	}
 
 	log.Printf("[Camera Edge] Piping fMP4 stream to %s...", ingressURL)

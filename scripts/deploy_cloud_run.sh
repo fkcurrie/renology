@@ -46,8 +46,8 @@ fi
 gcloud config set project "${PROJECT_ID}"
 
 # Enable necessary Google Cloud APIs
-echo "Enabling Cloud Run, Cloud Build, Artifact Registry, and Firestore APIs..."
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com firestore.googleapis.com --project "${PROJECT_ID}"
+echo "Enabling Cloud Run, Cloud Build, Artifact Registry, Firestore, and IAP APIs..."
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com firestore.googleapis.com iap.googleapis.com --project "${PROJECT_ID}"
 
 # Ensure Firestore Native database exists for persistent Web Push subscriptions & alert history
 echo "Ensuring Firestore Native database in ${REGION}..."
@@ -72,19 +72,42 @@ IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SER
 echo "Submitting build to Google Cloud Build using Dockerfile..."
 gcloud builds submit --tag "${IMAGE_NAME}" . --project "${PROJECT_ID}"
 
-# Deploy container image to Cloud Run
-echo "Deploying to Google Cloud Run..."
-gcloud run deploy "${SERVICE_NAME}" \
+# Deploy container image to Cloud Run with native Google Cloud IAP enforced
+echo "Deploying to Google Cloud Run (IAP enforced)..."
+gcloud beta run deploy "${SERVICE_NAME}" \
     --image "${IMAGE_NAME}" \
     --project "${PROJECT_ID}" \
     --region "${REGION}" \
-    --allow-unauthenticated \
+    --iap \
+    --no-allow-unauthenticated \
     --use-http2 \
     --set-env-vars "RENOLOGY_CLOUD_TOKEN=${SYNC_TOKEN},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},RENOLOGY_DASHBOARD_URL=${DASHBOARD_URL}" \
     --memory 512Mi \
     --cpu 1 \
     --min-instances 0 \
     --max-instances 2
+
+# Ensure only the Google-managed IAP service agent can invoke the Cloud Run container
+IAP_SA="service-${PROJECT_NUMBER}@gcp-sa-iap.iam.gserviceaccount.com"
+gcloud run services add-iam-policy-binding "${SERVICE_NAME}" \
+    --project "${PROJECT_ID}" \
+    --region "${REGION}" \
+    --member="serviceAccount:${IAP_SA}" \
+    --role="roles/run.invoker" \
+    --quiet >/dev/null
+
+# Grant IAP web access to sfle.ca users + the cottage edge pusher service account
+EDGE_SA="renology-edge-sa@${PROJECT_ID}.iam.gserviceaccount.com"
+for member in "domain:sfle.ca" "user:frank@sfle.ca" "serviceAccount:${EDGE_SA}"; do
+    gcloud iap web add-iam-policy-binding \
+        --project "${PROJECT_ID}" \
+        --region "${REGION}" \
+        --resource-type=cloud-run \
+        --service="${SERVICE_NAME}" \
+        --member="${member}" \
+        --role="roles/iap.httpsResourceAccessor" \
+        --quiet >/dev/null || true
+done
 
 # Retrieve deployed Service URL
 CLOUD_RUN_URL=$(gcloud run services describe "${SERVICE_NAME}" --region "${REGION}" --format='value(status.url)')

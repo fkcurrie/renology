@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -348,7 +349,43 @@ func (s *Server) handleRecentHistory(w http.ResponseWriter, r *http.Request) {
 // handleHealth returns a basic health status check.
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"status":"ok","time":"` + time.Now().Format(time.RFC3339) + `"}`))
+	w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+	resp := map[string]string{
+		"status": "ok",
+		"time":   time.Now().Format(time.RFC3339),
+	}
+	if user := extractIAPUserEmail(r); user != "" {
+		resp["user"] = user
+	}
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+// extractIAPUserEmail returns the authenticated user's email injected by Google
+// Cloud IAP (checking X-Goog-Authenticated-User-Email first and falling back to
+// the email claim inside X-Goog-IAP-JWT-Assertion for native Cloud Run --iap).
+func extractIAPUserEmail(r *http.Request) string {
+	if raw := strings.TrimSpace(r.Header.Get("X-Goog-Authenticated-User-Email")); raw != "" {
+		if idx := strings.LastIndex(raw, ":"); idx >= 0 {
+			raw = raw[idx+1:]
+		}
+		if strings.Contains(raw, "@") {
+			return strings.TrimSpace(raw)
+		}
+	}
+	if jwtStr := strings.TrimSpace(r.Header.Get("X-Goog-IAP-JWT-Assertion")); jwtStr != "" {
+		parts := strings.Split(jwtStr, ".")
+		if len(parts) >= 2 {
+			if decoded, err := base64.RawURLEncoding.DecodeString(parts[1]); err == nil {
+				var claims struct {
+					Email string `json:"email"`
+				}
+				if json.Unmarshal(decoded, &claims) == nil && strings.Contains(claims.Email, "@") {
+					return strings.TrimSpace(claims.Email)
+				}
+			}
+		}
+	}
+	return ""
 }
 
 // handleWeather proxies telemetry from the local weather station HTTP server (port 8088),

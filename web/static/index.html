@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Renology">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=2.9.1">
+  <link rel="stylesheet" href="style.css?v=2.9.2">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
 </head>
 <body class="kiosk-mode">
@@ -52,6 +52,7 @@
           <span class="heartbeat-label" id="heartbeatLabel">LINK ACTIVE</span>
         </div>
         <div class="clock-display" id="clockDisplay" title="Cottage Solar Location Time (Dorset, Ontario)">12:00:00</div>
+        <span id="iapUserPill" class="iap-user-pill" title="Signed in via Google Cloud IAP" style="display: none;"></span>
         <button id="alertsBtn" class="kiosk-btn alerts-btn" title="Notifications &amp; Chrome App Phone Alerts">
           <span class="alerts-bell-icon" id="alertsBellIcon">🔔</span>
           <span class="alerts-btn-label" id="alertsBtnLabel">Alerts</span>
@@ -575,7 +576,7 @@
     </div>
   </div>
 
-  <script src="app.js?v=2.6.0"></script>
+  <script src="app.js?v=2.6.1"></script>
   <script src="camera.js?v=3.1.0"></script>
   <script src="notifications.js?v=1.3.0"></script>
 </body>

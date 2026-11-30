@@ -815,3 +815,32 @@ func TestNotificationAndWebPushEndpoints(t *testing.T) {
 		t.Fatalf("unsubscribe status=%d", rec.Code)
 	}
 }
+
+func TestHealthIAPUserIdentity(t *testing.T) {
+	server, err := NewServer(ServerConfig{
+		ListenAddr: ":0",
+		CloudRelay: true,
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	// 1. Standard X-Goog-Authenticated-User-Email header.
+	req := httptest.NewRequest("GET", "/api/health", nil)
+	req.Header.Set("X-Goog-Authenticated-User-Email", "accounts.google.com:frank@sfle.ca")
+	rec := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"user":"frank@sfle.ca"`) {
+		t.Fatalf("expected frank@sfle.ca in /api/health, got %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 2. Native Cloud Run --iap X-Goog-IAP-JWT-Assertion fallback.
+	req2 := httptest.NewRequest("GET", "/api/health", nil)
+	// Base64url({"email":"family@sfle.ca"}) = eyJlbWFpbCI6ImZhbWlseUBzZmxlLmNhIn0
+	req2.Header.Set("X-Goog-IAP-JWT-Assertion", "eyJhbGciOiJFUzI1NiJ9.eyJlbWFpbCI6ImZhbWlseUBzZmxlLmNhIn0.sig")
+	rec2 := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec2, req2)
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"user":"family@sfle.ca"`) {
+		t.Fatalf("expected family@sfle.ca from JWT assertion, got %d %s", rec2.Code, rec2.Body.String())
+	}
+}

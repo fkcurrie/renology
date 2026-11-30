@@ -3301,4 +3301,18 @@
     });
   }
 
+  // Show signed-in Google Cloud IAP identity in header when served via Cloud Run IAP.
+  if (!isLocalKiosk) {
+    fetch('/api/health', { credentials: 'include' })
+      .then(r => r.ok ? r.json() : null)
+      .then(data => {
+        const pill = document.getElementById('iapUserPill');
+        if (pill && data && data.user) {
+          pill.textContent = `🔒 ${data.user}`;
+          pill.style.display = 'inline-flex';
+        }
+      })
+      .catch(() => {});
+  }
+
 })();

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"renology/camera"
+	"renology/cloudauth"
 	"renology/models"
 	"renology/renogy"
 	"renology/storage"
@@ -41,6 +42,8 @@ func main() {
 	rawOutput := flag.Bool("raw", false, "When using -recent, print individual raw samples instead of minute aggregates")
 	cloudURL := flag.String("cloud-url", "", "Remote Cloud Run URL to push live telemetry to (e.g. https://solar.sfle.ca)")
 	cloudToken := flag.String("cloud-token", "", "Token for authenticating cloud push requests")
+	iapAudience := flag.String("iap-audience", "", "Google Cloud IAP OAuth Client ID for authenticated OIDC pushes (or RENOLOGY_IAP_AUDIENCE)")
+	saKeyFile := flag.String("sa-key", "", "Path to GCP Service Account JSON key for IAP OIDC pushes (or RENOLOGY_SA_KEY_FILE)")
 	cloudRelay := flag.Bool("cloud-relay", false, "Run in Cloud Run relay mode (ingests telemetry pushes, serves kiosk)")
 	verbose := flag.Bool("verbose", false, "Enable verbose packet-level debug output")
 	flag.Parse()
@@ -54,6 +57,12 @@ func main() {
 	}
 	if envCloudURL := os.Getenv("RENOLOGY_CLOUD_URL"); envCloudURL != "" && *cloudURL == "" {
 		*cloudURL = envCloudURL
+	}
+	if envIAPAud := os.Getenv("RENOLOGY_IAP_AUDIENCE"); envIAPAud != "" && *iapAudience == "" {
+		*iapAudience = envIAPAud
+	}
+	if envSAKey := os.Getenv("RENOLOGY_SA_KEY_FILE"); envSAKey != "" && *saKeyFile == "" {
+		*saKeyFile = envSAKey
 	}
 	if *cloudRelay {
 		*webOnly = true
@@ -160,12 +169,24 @@ func main() {
 		}
 	}
 
+	// Build shared Google Cloud IAP OIDC transport if configured (zero overhead when unset).
+	var cloudTransport http.RoundTripper
+	if *cloudURL != "" && *iapAudience != "" {
+		tr, err := cloudauth.NewIAPTransport(ctx, *cloudURL, *iapAudience, *saKeyFile, nil)
+		if err != nil {
+			log.Printf("[Cloud Auth] Warning: IAP OIDC init failed (%v); falling back to plain HTTP transport", err)
+		} else {
+			cloudTransport = tr
+			log.Printf("[Cloud Auth] Enabled Google Cloud IAP OIDC authentication for %s", *cloudURL)
+		}
+	}
+
 	// 2. Start Cloud Pusher if configured
 	if *cloudURL != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			startCloudPusher(ctx, *cloudURL, *cloudToken, store, time.Duration(*pollSec)*time.Second, *verbose)
+			startCloudPusher(ctx, *cloudURL, *cloudToken, cloudTransport, store, time.Duration(*pollSec)*time.Second, *verbose)
 		}()
 	}
 
@@ -181,6 +202,7 @@ func main() {
 				defer wg.Done()
 				time.Sleep(1 * time.Second)
 				worker := camera.NewEdgeWorker(targetURL, *cloudToken, nil)
+				worker.SetTransport(cloudTransport)
 				worker.Start(ctx)
 			}()
 		}
@@ -474,11 +496,12 @@ func printRecentReport(dataDir string, minutes int, raw bool) {
 
 // startCloudPusher runs a resilient background worker that pushes live telemetry,
 // weather readings, and historical curves to Cloud Run.
-func startCloudPusher(ctx context.Context, cloudURL, token string, store *storage.Storage, interval time.Duration, verbose bool) {
+func startCloudPusher(ctx context.Context, cloudURL, token string, transport http.RoundTripper, store *storage.Storage, interval time.Duration, verbose bool) {
 	cloudURL = strings.TrimRight(cloudURL, "/")
 	pushURL := cloudURL + "/api/telemetry/push"
 	httpClient := &http.Client{
-		Timeout: 5 * time.Second,
+		Timeout:   8 * time.Second,
+		Transport: transport,
 	}
 
 	ticker := time.NewTicker(interval)
