@@ -64,16 +64,15 @@ self.addEventListener('push', (event) => {
   };
 
   event.waitUntil(
-    Promise.all([
-      self.registration.showNotification(data.title, options),
+    self.registration.showNotification(data.title, options).then(() =>
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
         for (const client of windowClients) {
           try {
             client.postMessage({ type: 'RENOLOGY_PUSH', payload: data });
           } catch (_) {}
         }
-      })
-    ])
+      }).catch(() => {})
+    )
   );
 });
 

@@ -383,14 +383,17 @@ func (s *Server) handlePushTest(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Endpoint string `json:"endpoint"`
+		Endpoint  string `json:"endpoint"`
+		Broadcast bool   `json:"broadcast"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
 	ep := strings.TrimSpace(req.Endpoint)
 
 	// Per-target 3-second cooldown guards against accidental double-clicks or spam.
 	rateKey := ep
-	if rateKey == "" {
+	if req.Broadcast {
+		rateKey = "broadcast-test"
+	} else if rateKey == "" {
 		rateKey = "web-only"
 	}
 	now := time.Now()
@@ -406,7 +409,7 @@ func (s *Server) handlePushTest(w http.ResponseWriter, r *http.Request) {
 	s.lastTestPushAt[rateKey] = now
 	s.mu.Unlock()
 
-	notif, res, err := s.notifier.SendTestNotification(r.Context(), ep)
+	notif, res, err := s.notifier.SendTestNotification(r.Context(), ep, req.Broadcast)
 	if err != nil {
 		writeNotificationJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
@@ -433,12 +436,16 @@ func (s *Server) handleDailySummaryNow(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req struct {
-		Endpoint string `json:"endpoint"`
+		Endpoint  string `json:"endpoint"`
+		Broadcast bool   `json:"broadcast"`
 	}
 	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
 	ep := strings.TrimSpace(req.Endpoint)
 
 	rateKey := "daily-summary:" + ep
+	if req.Broadcast {
+		rateKey = "daily-summary:broadcast"
+	}
 	now := time.Now()
 	s.mu.Lock()
 	if s.lastTestPushAt == nil {
@@ -452,7 +459,7 @@ func (s *Server) handleDailySummaryNow(w http.ResponseWriter, r *http.Request) {
 	s.lastTestPushAt[rateKey] = now
 	s.mu.Unlock()
 
-	notif, res, err := s.notifier.SendDailySummaryNow(r.Context(), ep)
+	notif, res, err := s.notifier.SendDailySummaryNow(r.Context(), ep, req.Broadcast)
 	if err != nil {
 		writeNotificationJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

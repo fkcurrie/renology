@@ -123,10 +123,9 @@ func DeliverToSubscriptions(ctx context.Context, st Store, subs []PushSubscripti
 	// webpush-go prepends "mailto:" internally when Subscriber has no scheme.
 	subEmail = strings.TrimPrefix(subEmail, "mailto:")
 
-	urgency := webpush.UrgencyNormal
-	if payload.Severity == SeverityCritical || payload.Severity == SeverityWarning {
-		urgency = webpush.UrgencyHigh
-	}
+	// Always use high urgency (matching Android FCM high-priority wake behaviour)
+	// so Doze / Adaptive Battery never delays or suppresses phone notifications.
+	urgency := webpush.UrgencyHigh
 
 	httpClient := &http.Client{Timeout: 15 * time.Second}
 

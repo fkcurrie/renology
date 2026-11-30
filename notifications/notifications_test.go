@@ -313,17 +313,22 @@ func TestSendTestNotificationTargetsSingleEndpoint(t *testing.T) {
 	_ = mem.SaveSubscription(ctx, PushSubscription{ID: SubscriptionID(ep1), Endpoint: ep1, P256DH: "k1", Auth: "a1", DeviceLabel: "Phone 1"})
 	_ = mem.SaveSubscription(ctx, PushSubscription{ID: SubscriptionID(ep2), Endpoint: ep2, P256DH: "k2", Auth: "a2", DeviceLabel: "Phone 2"})
 
-	var hitEndpoints []string
+	var (
+		mu           sync.Mutex
+		hitEndpoints []string
+	)
 	eng := NewEngine(ctx, EngineConfig{
 		Store: mem,
 		Sender: func(_ context.Context, _ []byte, s *webpush.Subscription, _ *webpush.Options) (*http.Response, error) {
+			mu.Lock()
 			hitEndpoints = append(hitEndpoints, s.Endpoint)
+			mu.Unlock()
 			return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader("ok"))}, nil
 		},
 		SyncPush: true,
 	})
 
-	_, res, err := eng.SendTestNotification(ctx, ep1)
+	_, res, err := eng.SendTestNotification(ctx, ep1, false)
 	if err != nil {
 		t.Fatalf("SendTestNotification: %v", err)
 	}
@@ -332,6 +337,13 @@ func TestSendTestNotificationTargetsSingleEndpoint(t *testing.T) {
 	}
 	if len(hitEndpoints) != 1 || hitEndpoints[0] != ep1 {
 		t.Fatalf("expected test push strictly to ep1, got %v", hitEndpoints)
+	}
+
+	// Broadcast mode reaches all subscribed devices (e.g. both laptop and phone)
+	hitEndpoints = nil
+	_, bRes, err := eng.SendTestNotification(ctx, ep1, true)
+	if err != nil || bRes.Sent != 2 || bRes.Total != 2 {
+		t.Fatalf("expected 2/2 broadcast test push, got res=%+v err=%v", bRes, err)
 	}
 }
 
@@ -508,7 +520,7 @@ func TestSolarScheduleSunupSundownAndDailySummary(t *testing.T) {
 	}
 
 	// 7. On-demand preview summary pushes cleanly
-	prevN, prevRes, err := eng.SendDailySummaryNow(ctx, ep)
+	prevN, prevRes, err := eng.SendDailySummaryNow(ctx, ep, false)
 	if err != nil || prevRes.Sent != 1 || !strings.Contains(prevN.Title, "Daily Solar Summary") {
 		t.Fatalf("SendDailySummaryNow failed: n=%+v res=%+v err=%v", prevN, prevRes, err)
 	}

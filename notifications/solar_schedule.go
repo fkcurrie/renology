@@ -303,9 +303,9 @@ func (e *Engine) CheckSolarSchedule(ctx context.Context) []Notification {
 }
 
 // SendDailySummaryNow compiles today's full end-of-day stats notification on
-// demand, saves it to the web notification centre, and optionally pushes it
-// strictly to the caller's subscribed endpoint.
-func (e *Engine) SendDailySummaryNow(ctx context.Context, endpoint string) (Notification, PushDeliveryResult, error) {
+// demand, saves it to the web notification centre, and delivers Web Push either
+// across all subscribed devices (broadcast=true) or strictly to endpoint.
+func (e *Engine) SendDailySummaryNow(ctx context.Context, endpoint string, broadcast bool) (Notification, PushDeliveryResult, error) {
 	now := e.nowFunc().UTC()
 	nowLoc := now.In(e.loc)
 	today := nowLoc.Format("2006-01-02")
@@ -318,10 +318,19 @@ func (e *Engine) SendDailySummaryNow(ctx context.Context, endpoint string) (Noti
 
 	n.ID = generateNotificationID(now, "daily-summary")
 	n.RuleKey = "daily_summary_preview"
+	n.Tag = fmt.Sprintf("renology-daily-preview-%d", now.Unix())
 
 	var pushRes PushDeliveryResult
-	if strings.TrimSpace(endpoint) != "" {
-		payload := e.buildPushPayload(n)
+	payload := e.buildPushPayload(n)
+	if broadcast {
+		res, err := BroadcastPush(ctx, e.store, payload, e.vapidSubject, e.sender)
+		if err != nil {
+			return n, res, err
+		}
+		pushRes = res
+		n.PushSent = res.Sent
+		n.PushTotal = res.Total
+	} else if strings.TrimSpace(endpoint) != "" {
 		res, err := SendPushToEndpoint(ctx, e.store, endpoint, payload, e.vapidSubject, e.sender)
 		if err != nil {
 			return n, res, err

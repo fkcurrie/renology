@@ -523,9 +523,10 @@ func (e *Engine) CheckWatchdogs(ctx context.Context) []Notification {
 	return emitted
 }
 
-// SendTestNotification creates a test notification entry in the web centre and,
-// if endpoint is provided, sends a Web Push strictly to that subscribing device.
-func (e *Engine) SendTestNotification(ctx context.Context, endpoint string) (Notification, PushDeliveryResult, error) {
+// SendTestNotification creates a test notification entry in the web centre and
+// delivers Web Push either to a single endpoint (when endpoint is non-empty and
+// broadcast is false) or across all subscribed devices (when broadcast is true).
+func (e *Engine) SendTestNotification(ctx context.Context, endpoint string, broadcast bool) (Notification, PushDeliveryResult, error) {
 	now := e.nowFunc().UTC()
 	n := Notification{
 		ID:        generateNotificationID(now, "test"),
@@ -534,14 +535,22 @@ func (e *Engine) SendTestNotification(ctx context.Context, endpoint string) (Not
 		Severity:  SeverityInfo,
 		RuleKey:   "test_alert",
 		Title:     "⚡ Renology Alerts Active!",
-		Body:      fmt.Sprintf("Web & Chrome App push alerts verified at %s. You'll be notified on low battery, freeze guard, controller faults, or link loss.", now.In(e.loc).Format("3:04 PM")),
+		Body:      fmt.Sprintf("Web & Chrome App push alerts verified at %s. You'll be notified on sunup, sundown, daily stats, low battery, freeze guard, faults, and link loss.", now.In(e.loc).Format("3:04 PM")),
 		URL:       "/",
-		Tag:       "renology-test-alert",
+		Tag:       fmt.Sprintf("renology-test-%d", now.Unix()),
 	}
 
 	var pushRes PushDeliveryResult
-	if strings.TrimSpace(endpoint) != "" {
-		payload := e.buildPushPayload(n)
+	payload := e.buildPushPayload(n)
+	if broadcast {
+		res, err := BroadcastPush(ctx, e.store, payload, e.vapidSubject, e.sender)
+		if err != nil {
+			return n, res, err
+		}
+		pushRes = res
+		n.PushSent = res.Sent
+		n.PushTotal = res.Total
+	} else if strings.TrimSpace(endpoint) != "" {
 		res, err := SendPushToEndpoint(ctx, e.store, endpoint, payload, e.vapidSubject, e.sender)
 		if err != nil {
 			return n, res, err

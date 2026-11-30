@@ -181,7 +181,8 @@ window.RenologyNotifications = (function () {
   async function initPushSupport() {
     try {
       if ('serviceWorker' in navigator && !isLocalKiosk) {
-        swRegistration = await navigator.serviceWorker.getRegistration('/') || await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        swRegistration = await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+        swRegistration.update().catch(() => {});
         if ('PushManager' in window && swRegistration) {
           currentPushSub = await swRegistration.pushManager.getSubscription();
         }
@@ -329,7 +330,8 @@ window.RenologyNotifications = (function () {
 
   async function postTargetedAlert(url, label) {
     const attemptSend = async () => {
-      const body = currentPushSub ? { endpoint: currentPushSub.endpoint } : {};
+      const body = { broadcast: true };
+      if (currentPushSub) body.endpoint = currentPushSub.endpoint;
       const resp = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -363,22 +365,13 @@ window.RenologyNotifications = (function () {
       showToast(data.notification);
     }
 
-    // If FCM/push service rejected this device's token with 410 Gone, clear the
-    // dead browser subscription so the UI stays accurate.
-    if (currentPushSub && data.push && data.push.removed > 0) {
-      try { await currentPushSub.unsubscribe(); } catch (_) {}
-      currentPushSub = null;
-      await initPushSupport();
-      await fetchNotifications({ silentToasts: true });
-      updatePushUI('<span class="notif-err">This browser\'s push token was rejected by the push service (HTTP 410) and cleared.</span> The web alert is shown below — click <strong>Enable Phone / Chrome Push</strong> to create a fresh token.');
-      return;
-    }
-
+    await initPushSupport();
     await fetchNotifications({ silentToasts: true });
-    if (currentPushSub && data.push) {
-      updatePushUI(`<span class="notif-ok">✓ ${escapeHTML(label)} sent</span> (${data.push.sent}/${data.push.total} push delivered + web toast displayed).`);
+    if (data.push && data.push.total > 0) {
+      const prunedNote = data.push.removed > 0 ? ` (${data.push.removed} expired removed)` : '';
+      updatePushUI(`<span class="notif-ok">✓ ${escapeHTML(label)} sent</span> to ${data.push.sent}/${data.push.total} device(s)${prunedNote} + web toast displayed.`);
     } else {
-      updatePushUI(`<span class="notif-ok">✓ ${escapeHTML(label)} shown in web centre.</span> Enable Chrome push above to send to this device too.`);
+      updatePushUI(`<span class="notif-ok">✓ ${escapeHTML(label)} shown in web centre.</span> Enable Chrome push above to send to your devices too.`);
     }
   }
 
