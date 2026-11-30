@@ -1,0 +1,9 @@
+[Unit]
+Description=Nightly 03:15 Timer to Restart Renology Firefox Kiosk
+
+[Timer]
+OnCalendar=*-*-* 03:15:00
+Persistent=false
+
+[Install]
+WantedBy=timers.target

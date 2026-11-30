@@ -1,0 +1,6 @@
+[Unit]
+Description=Nightly Renology Firefox Kiosk Memory Hygiene Restart
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user restart renology-kiosk.service

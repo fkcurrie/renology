@@ -6,9 +6,12 @@ Wants=renology.service
 [Service]
 Type=simple
 Environment=DISPLAY=:0
-ExecStart=/usr/bin/firefox --kiosk http://localhost:8080
+ExecStart=/usr/bin/firefox --no-remote --profile /home/fcurrie/.mozilla/firefox-kiosk --kiosk http://localhost:8080
 Restart=on-failure
 RestartSec=8
+MemoryHigh=1G
+MemoryMax=1400M
+OOMScoreAdjust=600
 
 [Install]
 WantedBy=default.target

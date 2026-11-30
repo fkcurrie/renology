@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"renology/models"
 	"renology/modbus"
+	"renology/models"
 	"renology/storage"
 
 	"tinygo.org/x/bluetooth"
@@ -403,6 +403,11 @@ func (c *Client) pollLoop(ctx context.Context, deviceName, mac string, rssi int)
 			return nil
 		case <-ticker.C:
 			if err := c.pollOnce(ctx, deviceName, mac, rssi); err != nil {
+				errMsg := err.Error()
+				if strings.Contains(errMsg, "Not connected") || strings.Contains(errMsg, "doesn't exist") {
+					log.Printf("[Renogy] BLE link dropped (%v); reconnecting immediately...", err)
+					return fmt.Errorf("BLE link lost: %w", err)
+				}
 				consecutiveFailures++
 				log.Printf("[Renogy] Poll failure (%d/%d): %v", consecutiveFailures, maxConsecutiveFailures, err)
 				if consecutiveFailures >= maxConsecutiveFailures {
