@@ -490,10 +490,205 @@
   }
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && selectedNode) {
-      toggleNodeDetail(null);
+    if (e.key === 'Escape') {
+      if (elScanModal && elScanModal.style.display !== 'none') {
+        closePanelScanModal();
+        return;
+      }
+      if (selectedNode) {
+        toggleNodeDetail(null);
+      }
     }
   });
+
+  // =========================================================================
+  // DAILY SOLAR PANEL VISUAL SCAN PILL & PHOTO LIGHTBOX (/api/panel-scan)
+  // =========================================================================
+  const elScanBtn = document.getElementById('pfPanelScanBtn');
+  const elScanModal = document.getElementById('panelScanModal');
+  const elScanClose = document.getElementById('panelScanCloseBtn');
+  const elScanLease = document.getElementById('panelScanLeaseBanner');
+  const elScanPhoto = document.getElementById('panelScanPhoto');
+  const elScanEmpty = document.getElementById('panelScanEmpty');
+  const elScanCond = document.getElementById('panelScanCondition');
+  const elScanTime = document.getElementById('panelScanTimestamp');
+  const elScanSummary = document.getElementById('panelScanSummary');
+  const elScanMetrics = document.getElementById('panelScanMetrics');
+  const elScanWinPill = document.getElementById('panelScanWindowPill');
+  const elScanPeakTime = document.getElementById('panelScanPeakTime');
+  const elScanPeakMeta = document.getElementById('panelScanPeakMeta');
+  const elScanLowTime = document.getElementById('panelScanLowTime');
+  const elScanLowMeta = document.getElementById('panelScanLowMeta');
+
+  let latestPanelScanPayload = null;
+
+  function formatScanTime(iso) {
+    if (!iso) return '--';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '--';
+    return d.toLocaleString('en-CA', {
+      timeZone: 'America/Toronto',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  }
+
+  function formatScanClockShort(iso) {
+    if (!iso) return '';
+    const d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return d.toLocaleTimeString('en-CA', {
+      timeZone: 'America/Toronto',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    });
+  }
+
+  function windowLabelText(wt) {
+    switch (wt) {
+      case 'peak_sun': return 'Peak-Sun Scan';
+      case 'low_sun': return 'Low-Sun Daylight';
+      case 'anomaly': return 'Harvest Anomaly';
+      case 'manual': return 'Manual Scan';
+      default: return 'Driveway PTZ';
+    }
+  }
+
+  function renderPanelScanUI(data) {
+    latestPanelScanPayload = data;
+    const rep = data && data.latest ? data.latest : null;
+    const win = data && data.windows ? data.windows : null;
+
+    if (win) {
+      if (elScanPeakTime && win.peak_sun_time) elScanPeakTime.textContent = win.peak_sun_time;
+      if (elScanPeakMeta) {
+        elScanPeakMeta.textContent = win.peak_sun_source === 'history'
+          ? `30d peak avg ${Number(win.peak_sun_avg_w || 0).toFixed(1)}W (max ${Math.round(win.peak_sun_max_w || 0)}W)`
+          : 'Default daylight peak';
+      }
+      if (elScanLowTime && win.low_sun_time) elScanLowTime.textContent = win.low_sun_time;
+      if (elScanLowMeta) {
+        elScanLowMeta.textContent = win.low_sun_source === 'history'
+          ? `30d shade dip (${Number(win.low_sun_avg_w || 0).toFixed(1)}W · ${Math.round(win.low_sun_avg_wm2 || 0)} W/m²)`
+          : 'Default afternoon check';
+      }
+    }
+
+    if (elScanBtn) {
+      if (!rep) {
+        elScanBtn.className = 'pf-scan-pill tone-idle';
+        elScanBtn.textContent = win && win.peak_sun_time
+          ? `🔍 Panel Scan (${win.peak_sun_time} / ${win.low_sun_time})`
+          : '🔍 Panel Scan';
+      } else if (rep.state === 'scanning') {
+        elScanBtn.className = 'pf-scan-pill tone-scanning';
+        elScanBtn.textContent = '📹 Scanning Panels (Camera Leased)…';
+      } else if (rep.obstructed && rep.condition && rep.condition !== 'clear' && rep.condition !== 'shaded') {
+        const isCrit = rep.severity === 'major' || rep.coverage_pct >= 50;
+        const icon = (rep.condition === 'snow' || rep.condition === 'frost') ? '❄️' : (rep.condition === 'leaves' ? '🍂' : '⚠️');
+        elScanBtn.className = `pf-scan-pill ${isCrit ? 'tone-critical' : 'tone-warning'}`;
+        elScanBtn.textContent = `${icon} ${rep.condition.toUpperCase()} ~${rep.coverage_pct}%`;
+      } else if (rep.condition === 'shaded' || rep.shaded_pct >= 50) {
+        const tm = formatScanClockShort(rep.scanned_at);
+        elScanBtn.className = 'pf-scan-pill tone-shaded';
+        elScanBtn.textContent = `🌲 Panels Clear · Shaded${tm ? ` (${tm})` : ''}`;
+      } else {
+        const tm = formatScanClockShort(rep.scanned_at);
+        elScanBtn.className = 'pf-scan-pill tone-clear';
+        elScanBtn.textContent = `✅ Panels Clear${tm ? ` (${tm})` : ''}`;
+      }
+    }
+
+    if (elScanLease) {
+      elScanLease.style.display = (rep && rep.state === 'scanning') ? 'block' : 'none';
+    }
+    if (elScanWinPill && rep) {
+      elScanWinPill.textContent = windowLabelText(rep.window_type);
+    }
+    if (elScanPhoto && elScanEmpty) {
+      if (rep && rep.has_image && rep.image_url) {
+        if (elScanPhoto.getAttribute('data-src') !== rep.image_url) {
+          elScanPhoto.setAttribute('data-src', rep.image_url);
+          elScanPhoto.src = rep.image_url;
+        }
+        elScanPhoto.style.display = 'block';
+        elScanEmpty.style.display = 'none';
+      } else {
+        elScanPhoto.style.display = 'none';
+        elScanEmpty.style.display = 'block';
+      }
+    }
+    if (rep && elScanCond) {
+      const cond = (rep.condition || 'unknown').toUpperCase();
+      if (rep.obstructed && rep.condition !== 'clear' && rep.condition !== 'shaded') {
+        elScanCond.textContent = `⚠️ ${cond} DETECTED (~${rep.coverage_pct}% coverage)`;
+      } else if (rep.condition === 'shaded') {
+        elScanCond.textContent = `🌲 PANELS CLEAN · TREE SHADE (${rep.shaded_pct}% shaded)`;
+      } else if (rep.state === 'error') {
+        elScanCond.textContent = '⚠️ Last Scan Interrupted';
+      } else {
+        elScanCond.textContent = `✅ PANELS CLEAR (${rep.sunlit_pct ? `${rep.sunlit_pct}% sunlit` : 'No Snow / Leaves'})`;
+      }
+    }
+    if (rep && elScanTime) {
+      elScanTime.textContent = formatScanTime(rep.scanned_at || rep.updated_at);
+    }
+    if (rep && elScanSummary && rep.summary) {
+      elScanSummary.textContent = rep.summary;
+    }
+    if (rep && elScanMetrics) {
+      const chips = [];
+      chips.push(`PV ${Math.round(rep.pv_power_w || 0)}W`);
+      if (rep.solar_rad_wm2 != null) chips.push(`Sky ${Math.round(rep.solar_rad_wm2)} W/m²`);
+      if (rep.outdoor_temp_c != null) chips.push(`Out ${Number(rep.outdoor_temp_c).toFixed(1)}°C`);
+      if (rep.shaded_pct > 0) chips.push(`Shade ${rep.shaded_pct}%`);
+      if (rep.camera_battery_pct != null) chips.push(`Driveway Cam ${rep.camera_battery_pct}%`);
+      if (rep.alignment_offset_pct != null) chips.push(`Return Align ±${Number(rep.alignment_offset_pct).toFixed(1)}%`);
+      elScanMetrics.innerHTML = '';
+      chips.forEach((txt) => {
+        const s = document.createElement('span');
+        s.className = 'panel-scan-chip';
+        s.textContent = txt;
+        elScanMetrics.appendChild(s);
+      });
+    }
+  }
+
+  function fetchPanelScan() {
+    if (isAsleep) return;
+    fetch('/api/panel-scan', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) renderPanelScanUI(d); })
+      .catch(() => {});
+  }
+
+  function openPanelScanModal() {
+    if (!elScanModal) return;
+    elScanModal.style.display = 'flex';
+    fetchPanelScan();
+  }
+
+  function closePanelScanModal() {
+    if (!elScanModal) return;
+    elScanModal.style.display = 'none';
+  }
+
+  if (elScanBtn) elScanBtn.addEventListener('click', openPanelScanModal);
+  if (elScanClose) elScanClose.addEventListener('click', closePanelScanModal);
+  if (elScanModal) {
+    elScanModal.addEventListener('click', (e) => {
+      if (e.target === elScanModal) closePanelScanModal();
+    });
+  }
+
+  fetchPanelScan();
+  setInterval(fetchPanelScan, 60000);
+  if (typeof window !== 'undefined' && window.location && window.location.search.indexOf('panel_scan=1') >= 0) {
+    openPanelScanModal();
+  }
 
   root.RenologyPowerFlow = {
     classifyPowerFlow,
@@ -512,7 +707,11 @@
     },
     setAsleep(asleep) {
       isAsleep = Boolean(asleep);
-      if (!isAsleep) render();
-    }
+      if (!isAsleep) {
+        render();
+        fetchPanelScan();
+      }
+    },
+    refreshPanelScan: fetchPanelScan
   };
 })(typeof window !== 'undefined' ? window : globalThis);

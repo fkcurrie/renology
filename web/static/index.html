@@ -91,7 +91,10 @@
           <span class="pf-hint">Tap any component for details</span>
           <span class="pf-hint-mobile">Swipe → · Tap node</span>
         </div>
-        <span class="pf-verdict-badge severity-idle" id="pfVerdictBadge">⛅ WAITING FOR LIVE TELEMETRY</span>
+        <div class="pf-header-badges">
+          <button type="button" class="pf-scan-pill tone-idle" id="pfPanelScanBtn" title="View daily Driveway camera solar-panel inspection &amp; learned sun schedule">🔍 Panel Scan</button>
+          <span class="pf-verdict-badge severity-idle" id="pfVerdictBadge">⛅ WAITING FOR LIVE TELEMETRY</span>
+        </div>
       </div>
 
       <div class="pf-svg-wrap">
@@ -696,7 +699,60 @@
     </div>
   </div>
 
-  <script src="powerflow.js?v=1.0.0"></script>
+  <!-- Daily Solar Panel Visual Scan Modal (Driveway PTZ Camera + Gemini 4.0 Vision) -->
+  <div id="panelScanModal" class="alerts-modal-backdrop" style="display: none;" role="dialog" aria-modal="true" aria-labelledby="panelScanModalTitle">
+    <div class="alerts-modal-dialog panel-scan-dialog">
+      <div class="alerts-modal-header">
+        <div class="alerts-modal-title-group">
+          <span class="alerts-bell-icon">🔍</span>
+          <span class="alerts-modal-title" id="panelScanModalTitle">SOLAR PANEL VISUAL SCAN</span>
+          <span id="panelScanWindowPill" class="alerts-backend-pill">Driveway PTZ</span>
+        </div>
+        <div class="alerts-header-actions">
+          <button type="button" id="panelScanCloseBtn" class="camera-icon-btn close-btn" title="Close Panel Scan" aria-label="Close panel scan">✕</button>
+        </div>
+      </div>
+      <div class="alerts-modal-body panel-scan-body">
+        <div id="panelScanLeaseBanner" class="panel-scan-lease-banner" style="display: none;">
+          🔒 <strong>Camera Leased:</strong> Driveway PTZ camera is currently scanning the solar array (coordinated with BeeMonitor).
+        </div>
+        <div class="panel-scan-photo-wrap" id="panelScanPhotoWrap">
+          <img id="panelScanPhoto" class="panel-scan-photo" alt="Zoomed close-up of cottage 4x100W solar panels" style="display: none;" />
+          <div id="panelScanEmpty" class="panel-scan-empty">No daily panel scan photo captured yet. The next scan runs automatically during the learned Peak-Sun or Low-Sun daylight window.</div>
+        </div>
+        <div class="panel-scan-verdict-card" id="panelScanVerdictCard">
+          <div class="panel-scan-verdict-row">
+            <strong id="panelScanCondition" class="panel-scan-condition">Waiting for first scan</strong>
+            <span id="panelScanTimestamp" class="panel-scan-time">--</span>
+          </div>
+          <p id="panelScanSummary" class="panel-scan-summary">Automated Driveway PTZ scans check all four 100W panels for snow, frost, leaves, debris, and tree shading, then automatically return the camera to its Driveway view.</p>
+          <div class="panel-scan-metrics" id="panelScanMetrics"></div>
+        </div>
+        <div class="panel-scan-schedule-card">
+          <div class="panel-scan-sched-title">📅 Learned Daylight Reference Windows (Rolling 30-Day History)</div>
+          <div class="panel-scan-sched-grid" id="panelScanScheduleGrid">
+            <div class="panel-scan-sched-item">
+              <span class="panel-scan-sched-label">☀️ PEAK SUN SCAN</span>
+              <strong id="panelScanPeakTime">10:30</strong>
+              <span id="panelScanPeakMeta" class="panel-scan-sched-meta">Highest panel harvest</span>
+            </div>
+            <div class="panel-scan-sched-item">
+              <span class="panel-scan-sched-label">🌲 LOW SUN DAYLIGHT</span>
+              <strong id="panelScanLowTime">14:30</strong>
+              <span id="panelScanLowMeta" class="panel-scan-sched-meta">Afternoon shade check</span>
+            </div>
+            <div class="panel-scan-sched-item">
+              <span class="panel-scan-sched-label">⚠️ ANOMALY TRIGGER</span>
+              <strong>Auto</strong>
+              <span class="panel-scan-sched-meta">Sky ≥200 W/m², PV &lt;20W</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="powerflow.js?v=1.1.0"></script>
   <script src="app.js?v=2.7.1"></script>
   <script src="camera.js?v=3.1.0"></script>
   <script src="notifications.js?v=1.3.0"></script>

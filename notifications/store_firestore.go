@@ -10,12 +10,17 @@ import (
 	"google.golang.org/api/iterator"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"renology/models"
 )
 
 const (
 	fsMetaCollection          = "renology_meta"
 	fsVAPIDDocID              = "webpush_vapid"
 	fsAlertConfigDocID        = "alert_config"
+	fsPanelScanDocID          = "panel_scan"
+	fsPanelScanImageDocID     = "panel_scan_image"
+	fsSolarWindowsDocID       = "solar_windows"
 	fsSubscriptionsCollection = "renology_push_subscriptions"
 	fsNotificationsCollection = "renology_notifications"
 	fsSolarClaimsCollection   = "renology_solar_claims"
@@ -259,4 +264,70 @@ func (s *FirestoreStore) ClaimDailySolarEvent(ctx context.Context, date, eventTy
 		return false, err
 	}
 	return true, nil
+}
+
+func (s *FirestoreStore) GetPanelScan(ctx context.Context) (*models.PanelScanReport, error) {
+	snap, err := s.client.Collection(fsMetaCollection).Doc(fsPanelScanDocID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var rep models.PanelScanReport
+	if err := snap.DataTo(&rep); err != nil {
+		return nil, err
+	}
+	return &rep, nil
+}
+
+func (s *FirestoreStore) SavePanelScan(ctx context.Context, report models.PanelScanReport) error {
+	report.UpdatedAt = time.Now().UTC()
+	_, err := s.client.Collection(fsMetaCollection).Doc(fsPanelScanDocID).Set(ctx, report)
+	return err
+}
+
+func (s *FirestoreStore) GetPanelScanImage(ctx context.Context) ([]byte, error) {
+	snap, err := s.client.Collection(fsMetaCollection).Doc(fsPanelScanImageDocID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var doc struct {
+		JPEG []byte `firestore:"jpeg"`
+	}
+	if err := snap.DataTo(&doc); err != nil {
+		return nil, err
+	}
+	return doc.JPEG, nil
+}
+
+func (s *FirestoreStore) SavePanelScanImage(ctx context.Context, jpg []byte) error {
+	_, err := s.client.Collection(fsMetaCollection).Doc(fsPanelScanImageDocID).Set(ctx, map[string]interface{}{
+		"jpeg":       jpg,
+		"updated_at": time.Now().UTC(),
+	})
+	return err
+}
+
+func (s *FirestoreStore) GetSolarWindows(ctx context.Context) (*models.SolarWindowsResponse, error) {
+	snap, err := s.client.Collection(fsMetaCollection).Doc(fsSolarWindowsDocID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var w models.SolarWindowsResponse
+	if err := snap.DataTo(&w); err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
+func (s *FirestoreStore) SaveSolarWindows(ctx context.Context, w models.SolarWindowsResponse) error {
+	_, err := s.client.Collection(fsMetaCollection).Doc(fsSolarWindowsDocID).Set(ctx, w)
+	return err
 }

@@ -127,6 +127,18 @@ func main() {
 		}()
 	}
 
+	// Build shared Google Cloud IAP self-signed JWT transport if a service account key is configured.
+	var cloudTransport http.RoundTripper
+	if *cloudURL != "" && *saKeyFile != "" {
+		tr, err := cloudauth.NewIAPTransportFromKeyFile(*cloudURL, *saKeyFile, nil)
+		if err != nil {
+			log.Printf("[Cloud Auth] Warning: IAP JWT init failed (%v); falling back to plain HTTP transport", err)
+		} else {
+			cloudTransport = tr
+			log.Printf("[Cloud Auth] Enabled Google Cloud IAP self-signed JWT authentication for %s", *cloudURL)
+		}
+	}
+
 	// 1. Start embedded Kiosk Web Server if configured
 	if *httpAddr != "" {
 		firestoreProject := os.Getenv("RENOLOGY_FIRESTORE_PROJECT")
@@ -142,7 +154,9 @@ func main() {
 			Storage:           store,
 			Verbose:           *verbose,
 			CloudRelay:        *cloudRelay,
+			CloudURL:          *cloudURL,
 			CloudToken:        *cloudToken,
+			CloudTransport:    cloudTransport,
 			FirestoreProject:  firestoreProject,
 			FirestoreDatabase: os.Getenv("RENOLOGY_FIRESTORE_DB"),
 			DashboardURL:      dashboardURL,
@@ -162,18 +176,6 @@ func main() {
 
 		if *kiosk {
 			go launchKioskBrowser("http://localhost" + *httpAddr)
-		}
-	}
-
-	// Build shared Google Cloud IAP self-signed JWT transport if a service account key is configured.
-	var cloudTransport http.RoundTripper
-	if *cloudURL != "" && *saKeyFile != "" {
-		tr, err := cloudauth.NewIAPTransportFromKeyFile(*cloudURL, *saKeyFile, nil)
-		if err != nil {
-			log.Printf("[Cloud Auth] Warning: IAP JWT init failed (%v); falling back to plain HTTP transport", err)
-		} else {
-			cloudTransport = tr
-			log.Printf("[Cloud Auth] Enabled Google Cloud IAP self-signed JWT authentication for %s", *cloudURL)
 		}
 	}
 

@@ -5,16 +5,21 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"renology/models"
 )
 
 // MemoryStore is an in-memory Store used in unit tests and ephemeral environments.
 type MemoryStore struct {
-	mu            sync.RWMutex
-	vapid         *VAPIDKeys
-	subscriptions map[string]PushSubscription
-	notifications []Notification
-	config        AlertConfig
-	solarClaims   map[string]bool
+	mu             sync.RWMutex
+	vapid          *VAPIDKeys
+	subscriptions  map[string]PushSubscription
+	notifications  []Notification
+	config         AlertConfig
+	solarClaims    map[string]bool
+	panelScan      *models.PanelScanReport
+	panelScanImage []byte
+	solarWindows   *models.SolarWindowsResponse
 }
 
 // NewMemoryStore creates an empty thread-safe MemoryStore.
@@ -166,4 +171,61 @@ func (m *MemoryStore) ClaimDailySolarEvent(_ context.Context, date, eventType st
 	}
 	m.solarClaims[key] = true
 	return true, nil
+}
+
+func (m *MemoryStore) GetPanelScan(_ context.Context) (*models.PanelScanReport, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.panelScan == nil {
+		return nil, nil
+	}
+	cp := *m.panelScan
+	return &cp, nil
+}
+
+func (m *MemoryStore) SavePanelScan(_ context.Context, report models.PanelScanReport) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	report.UpdatedAt = time.Now().UTC()
+	cp := report
+	m.panelScan = &cp
+	return nil
+}
+
+func (m *MemoryStore) GetPanelScanImage(_ context.Context) ([]byte, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if len(m.panelScanImage) == 0 {
+		return nil, nil
+	}
+	cp := make([]byte, len(m.panelScanImage))
+	copy(cp, m.panelScanImage)
+	return cp, nil
+}
+
+func (m *MemoryStore) SavePanelScanImage(_ context.Context, jpg []byte) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := make([]byte, len(jpg))
+	copy(cp, jpg)
+	m.panelScanImage = cp
+	return nil
+}
+
+func (m *MemoryStore) GetSolarWindows(_ context.Context) (*models.SolarWindowsResponse, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.solarWindows == nil {
+		return nil, nil
+	}
+	cp := *m.solarWindows
+	return &cp, nil
+}
+
+func (m *MemoryStore) SaveSolarWindows(_ context.Context, w models.SolarWindowsResponse) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := w
+	m.solarWindows = &cp
+	return nil
 }

@@ -40,7 +40,9 @@ type ServerConfig struct {
 	Storage            *storage.Storage
 	Verbose            bool
 	CloudRelay         bool                  // Running in cloud relay mode
-	CloudToken         string                // Authentication token for /api/telemetry/push
+	CloudURL           string                // Optional Cloud Run base URL for edge->cloud panel-scan forwarding
+	CloudToken         string                // Authentication token for /api/telemetry/push and /api/panel-scan/report
+	CloudTransport     http.RoundTripper     // Optional IAP-authenticated HTTP transport for edge->cloud forwarding
 	FirestoreProject   string                // Optional GCP project ID for persistent Firestore notifications
 	FirestoreDatabase  string                // Optional Firestore database ID (default "(default)")
 	DashboardURL       string                // External base URL used in Web Push click targets
@@ -50,17 +52,20 @@ type ServerConfig struct {
 
 // Server serves the kiosk web UI and telemetry REST APIs.
 type Server struct {
-	config         ServerConfig
-	httpServer     *http.Server
-	mu             sync.RWMutex
-	cachedLatest   *models.Telemetry
-	cachedWeather  []byte
-	cachedHistory  *models.HistoryResponse
-	cameraRelay    *camera.Relay
-	eventStore     *camera.EventStore
-	notifier       *notifications.Engine
-	lastTestPushAt map[string]time.Time
-	ticketSecret   []byte
+	config               ServerConfig
+	httpServer           *http.Server
+	mu                   sync.RWMutex
+	cachedLatest         *models.Telemetry
+	cachedWeather        []byte
+	cachedHistory        *models.HistoryResponse
+	cachedSolarWindows   *models.SolarWindowsResponse
+	cachedPanelScan      *models.PanelScanReport
+	cachedPanelScanImage []byte
+	cameraRelay          *camera.Relay
+	eventStore           *camera.EventStore
+	notifier             *notifications.Engine
+	lastTestPushAt       map[string]time.Time
+	ticketSecret         []byte
 }
 
 // Notifier returns the server's notification and Web Push engine.
@@ -146,6 +151,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/display", s.handleDisplay)
 	s.registerNotificationRoutes(mux)
+	s.registerPanelScanRoutes(mux)
 
 	// Camera streaming & event endpoints
 	mux.HandleFunc("/api/camera/status", s.handleCameraStatus)

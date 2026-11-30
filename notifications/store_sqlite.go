@@ -3,10 +3,13 @@ package notifications
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
+
+	"renology/models"
 )
 
 const sqliteNotificationSchema = `
@@ -50,8 +53,11 @@ CREATE TABLE IF NOT EXISTS solar_event_claims (
 `
 
 const (
-	kvVAPIDKey       = "webpush_vapid"
-	kvAlertConfigKey = "alert_config"
+	kvVAPIDKey          = "webpush_vapid"
+	kvAlertConfigKey    = "alert_config"
+	kvPanelScanKey      = "panel_scan"
+	kvPanelScanImageKey = "panel_scan_image_b64"
+	kvSolarWindowsKey   = "solar_windows"
 )
 
 // SQLiteStore stores notifications, VAPID keys, and push subscriptions inside the shared renology.db.
@@ -291,6 +297,87 @@ func (s *SQLiteStore) ClaimDailySolarEvent(ctx context.Context, date, eventType 
 		return false, err
 	}
 	return affected == 1, nil
+}
+
+func (s *SQLiteStore) GetPanelScan(ctx context.Context) (*models.PanelScanReport, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM notification_kv WHERE key = ?`, kvPanelScanKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var rep models.PanelScanReport
+	if err := json.Unmarshal([]byte(raw), &rep); err != nil {
+		return nil, err
+	}
+	return &rep, nil
+}
+
+func (s *SQLiteStore) SavePanelScan(ctx context.Context, report models.PanelScanReport) error {
+	report.UpdatedAt = time.Now().UTC()
+	raw, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO notification_kv (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		kvPanelScanKey, string(raw), report.UpdatedAt.Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (s *SQLiteStore) GetPanelScanImage(ctx context.Context) ([]byte, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM notification_kv WHERE key = ?`, kvPanelScanImageKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return base64.StdEncoding.DecodeString(raw)
+}
+
+func (s *SQLiteStore) SavePanelScanImage(ctx context.Context, jpg []byte) error {
+	b64 := base64.StdEncoding.EncodeToString(jpg)
+	_, err := s.db.ExecContext(ctx,
+		`INSERT INTO notification_kv (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		kvPanelScanImageKey, b64, time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+func (s *SQLiteStore) GetSolarWindows(ctx context.Context) (*models.SolarWindowsResponse, error) {
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM notification_kv WHERE key = ?`, kvSolarWindowsKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var w models.SolarWindowsResponse
+	if err := json.Unmarshal([]byte(raw), &w); err != nil {
+		return nil, err
+	}
+	return &w, nil
+}
+
+func (s *SQLiteStore) SaveSolarWindows(ctx context.Context, w models.SolarWindowsResponse) error {
+	raw, err := json.Marshal(w)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO notification_kv (key, value, updated_at) VALUES (?, ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+		kvSolarWindowsKey, string(raw), time.Now().UTC().Format(time.RFC3339Nano),
+	)
+	return err
 }
 
 func parseSQLiteTime(raw string) time.Time {
