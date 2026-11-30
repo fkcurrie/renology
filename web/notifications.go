@@ -17,6 +17,7 @@ func (s *Server) registerNotificationRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/notifications", s.handleNotificationsList)
 	mux.HandleFunc("/api/notifications/ack", s.handleNotificationsAck)
 	mux.HandleFunc("/api/notifications/config", s.handleNotificationsConfig)
+	mux.HandleFunc("/api/notifications/daily-summary", s.handleDailySummaryNow)
 	mux.HandleFunc("/api/notifications/push/vapid-public-key", s.handlePushVAPIDKey)
 	mux.HandleFunc("/api/notifications/push/subscribe", s.handlePushSubscribe)
 	mux.HandleFunc("/api/notifications/push/unsubscribe", s.handlePushUnsubscribe)
@@ -89,6 +90,7 @@ func (s *Server) handleNotificationsList(w http.ResponseWriter, r *http.Request)
 		"notifications":    items,
 		"unread_count":     unread,
 		"config":           s.notifier.GetConfig(),
+		"solar_schedule":   s.notifier.GetSolarScheduleInfo(),
 		"storage_backend":  s.notifier.Store().BackendName(),
 		"subscriber_count": len(subs),
 	})
@@ -170,6 +172,10 @@ func (s *Server) handleNotificationsConfig(w http.ResponseWriter, r *http.Reques
 			LinkStaleSeconds     *int  `json:"link_stale_seconds"`
 			CameraOfflineSeconds *int  `json:"camera_offline_seconds"`
 			NotifyRecovery       *bool `json:"notify_recovery"`
+			SunupEnabled         *bool `json:"sunup_enabled"`
+			SundownEnabled       *bool `json:"sundown_enabled"`
+			DailySummaryEnabled  *bool `json:"daily_summary_enabled"`
+			DailySummaryHour     *int  `json:"daily_summary_hour"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req); err != nil {
 			writeNotificationJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON payload"})
@@ -199,6 +205,19 @@ func (s *Server) handleNotificationsConfig(w http.ResponseWriter, r *http.Reques
 		if req.NotifyRecovery != nil {
 			cur.NotifyRecovery = *req.NotifyRecovery
 		}
+		if req.SunupEnabled != nil {
+			cur.SunupEnabled = *req.SunupEnabled
+		}
+		if req.SundownEnabled != nil {
+			cur.SundownEnabled = *req.SundownEnabled
+		}
+		if req.DailySummaryEnabled != nil {
+			cur.DailySummaryEnabled = *req.DailySummaryEnabled
+		}
+		if req.DailySummaryHour != nil {
+			cur.DailySummaryHour = *req.DailySummaryHour
+		}
+		cur.SolarScheduleConfigured = true
 		updated, err := s.notifier.UpdateConfig(r.Context(), cur)
 		if err != nil {
 			writeNotificationJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
@@ -388,6 +407,52 @@ func (s *Server) handlePushTest(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 
 	notif, res, err := s.notifier.SendTestNotification(r.Context(), ep)
+	if err != nil {
+		writeNotificationJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeNotificationJSON(w, http.StatusOK, map[string]interface{}{
+		"status":       "ok",
+		"notification": notif,
+		"push":         res,
+	})
+}
+
+func (s *Server) handleDailySummaryNow(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeNotificationJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST method required"})
+		return
+	}
+	if !s.isAllowedNotificationMutationOrigin(r) {
+		writeNotificationJSON(w, http.StatusForbidden, map[string]string{"error": "unauthorized origin"})
+		return
+	}
+	if s.notifier == nil {
+		writeNotificationJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "notifications not initialized"})
+		return
+	}
+
+	var req struct {
+		Endpoint string `json:"endpoint"`
+	}
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&req)
+	ep := strings.TrimSpace(req.Endpoint)
+
+	rateKey := "daily-summary:" + ep
+	now := time.Now()
+	s.mu.Lock()
+	if s.lastTestPushAt == nil {
+		s.lastTestPushAt = make(map[string]time.Time)
+	}
+	if prev, ok := s.lastTestPushAt[rateKey]; ok && now.Sub(prev) < 5*time.Second {
+		s.mu.Unlock()
+		writeNotificationJSON(w, http.StatusTooManyRequests, map[string]string{"error": "please wait a few seconds before sending another daily summary"})
+		return
+	}
+	s.lastTestPushAt[rateKey] = now
+	s.mu.Unlock()
+
+	notif, res, err := s.notifier.SendDailySummaryNow(r.Context(), ep)
 	if err != nil {
 		writeNotificationJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return

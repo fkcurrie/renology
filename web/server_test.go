@@ -591,9 +591,12 @@ func TestNotificationAndWebPushEndpoints(t *testing.T) {
 		mu         sync.Mutex
 		dispatched []string
 	)
+	loc, _ := time.LoadLocation("America/Toronto")
+	fixedMidday := time.Date(2026, 11, 29, 14, 0, 0, 0, loc)
 	eng := notifications.NewEngine(context.Background(), notifications.EngineConfig{
 		Store:        memStore,
 		DashboardURL: "https://solar.sfle.ca",
+		NowFunc:      func() time.Time { return fixedMidday },
 		SyncPush:     true,
 		Sender: func(_ context.Context, _ []byte, s *webpush.Subscription, _ *webpush.Options) (*http.Response, error) {
 			mu.Lock()
@@ -754,8 +757,8 @@ func TestNotificationAndWebPushEndpoints(t *testing.T) {
 		t.Fatalf("expected unread_count=0 after ack all, got %d", ackResp.UnreadCount)
 	}
 
-	// 8. Update alert config
-	cfgReq := httptest.NewRequest("POST", "/api/notifications/config", strings.NewReader(`{"low_battery_warn_pct":35,"low_battery_crit_pct":22}`))
+	// 8. Update alert config (including solar schedule)
+	cfgReq := httptest.NewRequest("POST", "/api/notifications/config", strings.NewReader(`{"low_battery_warn_pct":35,"low_battery_crit_pct":22,"sunup_enabled":true,"sundown_enabled":true,"daily_summary_enabled":true,"daily_summary_hour":20}`))
 	cfgReq.Header.Set("Origin", "https://solar.sfle.ca")
 	rec = httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(rec, cfgReq)
@@ -764,8 +767,26 @@ func TestNotificationAndWebPushEndpoints(t *testing.T) {
 	}
 	var cfgResp notifications.AlertConfig
 	_ = json.Unmarshal(rec.Body.Bytes(), &cfgResp)
-	if cfgResp.LowBatteryWarnPct != 35 || cfgResp.LowBatteryCritPct != 22 {
+	if cfgResp.LowBatteryWarnPct != 35 || cfgResp.LowBatteryCritPct != 22 || cfgResp.DailySummaryHour != 20 {
 		t.Fatalf("unexpected updated config: %+v", cfgResp)
+	}
+
+	// 8b. On-demand Daily Stats summary endpoint & solar_schedule metadata
+	sumReq := httptest.NewRequest("POST", "/api/notifications/daily-summary", strings.NewReader(`{"endpoint":"`+phoneEndpoint+`"}`))
+	sumReq.Header.Set("Origin", "https://solar.sfle.ca")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, sumReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("daily-summary status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "Daily Solar Summary") {
+		t.Errorf("daily-summary response missing expected title: %s", rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/notifications", nil))
+	if !strings.Contains(rec.Body.String(), `"solar_schedule"`) || !strings.Contains(rec.Body.String(), `"summary_time":"8:00 PM"`) {
+		t.Errorf("GET /api/notifications missing updated solar_schedule: %s", rec.Body.String())
 	}
 
 	// 9. Per-device test push & cooldown

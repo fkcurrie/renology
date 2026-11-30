@@ -490,9 +490,12 @@ func (s *Server) handlePushTelemetry(w http.ResponseWriter, r *http.Request) {
 		_ = s.config.Storage.Save(payload.Telemetry)
 	}
 
-	// Evaluate power, battery, freeze, fault, and link-recovery alerts on pushed telemetry
-	if s.notifier != nil && payload.Telemetry != nil {
-		s.notifier.EvaluateTelemetry(r.Context(), payload.Telemetry)
+	// Evaluate power, battery, freeze, fault, link-recovery, and solar schedule alerts
+	if s.notifier != nil {
+		s.notifier.UpdateContext(payload.Telemetry, payload.History, payload.Weather)
+		if payload.Telemetry != nil {
+			s.notifier.EvaluateTelemetry(r.Context(), payload.Telemetry)
+		}
 	}
 
 	w.WriteHeader(http.StatusOK)

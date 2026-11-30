@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Renology">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=2.9.0">
+  <link rel="stylesheet" href="style.css?v=2.9.1">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
 </head>
 <body class="kiosk-mode">
@@ -470,13 +470,19 @@
             <div>
               <h3>📱 Chrome App &amp; Phone Push Notifications</h3>
               <p class="alerts-push-desc">
-                Receive instant alerts on your phone (installed Chrome App or browser) for <strong>low battery</strong>, <strong>LiFePO4 freeze guard</strong>, <strong>controller faults</strong>, and <strong>BLE / camera offline</strong> events.
+                Receive instant alerts on your phone (installed Chrome App or browser) for <strong>sunup &amp; sundown</strong>, an <strong>end-of-day solar stats summary</strong>, plus <strong>low battery</strong>, <strong>LiFePO4 freeze guard</strong>, <strong>controller faults</strong>, and <strong>BLE / camera offline</strong> events.
               </p>
             </div>
+          </div>
+          <div id="solarScheduleBar" class="solar-schedule-bar">
+            <span>🌅 Sunup: <strong id="schedSunrise">--:--</strong></span>
+            <span>🌇 Sundown: <strong id="schedSunset">--:--</strong></span>
+            <span>📊 Daily Stats: <strong id="schedSummary">9:00 PM</strong></span>
           </div>
           <div class="alerts-push-actions">
             <button id="togglePushBtn" class="alerts-action-btn primary-action">Enable Phone / Chrome Push</button>
             <button id="testPushBtn" class="alerts-action-btn">Send Test Web Alert</button>
+            <button id="sendDailySummaryBtn" class="alerts-action-btn">📊 Send Daily Stats Now</button>
           </div>
           <div id="pushStatusMsg" class="alerts-status-msg">Checking browser notification status…</div>
           <div class="alerts-devices-wrap">
@@ -498,6 +504,22 @@
             <label class="cfg-toggle-row">
               <input type="checkbox" id="cfgNotifyRecovery" checked>
               <span>Send recovery notifications when conditions return to normal</span>
+            </label>
+            <label class="cfg-toggle-row">
+              <input type="checkbox" id="cfgSunupEnabled" checked>
+              <span>🌅 Sunup alert at Dorset astronomical sunrise</span>
+            </label>
+            <label class="cfg-toggle-row">
+              <input type="checkbox" id="cfgSundownEnabled" checked>
+              <span>🌇 Sundown alert at Dorset astronomical sunset</span>
+            </label>
+            <label class="cfg-toggle-row">
+              <input type="checkbox" id="cfgDailySummaryEnabled" checked>
+              <span>📊 End-of-day full daily solar &amp; weather stats alert</span>
+            </label>
+            <label class="cfg-field">
+              <span>End-of-Day Summary Hour (24h ET)</span>
+              <input type="number" id="cfgDailySummaryHour" min="17" max="23" value="21">
             </label>
             <label class="cfg-field">
               <span>Low Battery Warning (%)</span>
@@ -537,6 +559,7 @@
             <div class="notif-filter-group">
               <button class="notif-filter-btn active" data-filter="all">All</button>
               <button class="notif-filter-btn" data-filter="unread">Unread</button>
+              <button class="notif-filter-btn" data-filter="solar">☀️ Solar</button>
               <button class="notif-filter-btn" data-filter="critical">Critical</button>
               <button class="notif-filter-btn" data-filter="battery">🔋 Battery</button>
               <button class="notif-filter-btn" data-filter="freeze">❄️ Freeze</button>
@@ -554,6 +577,6 @@
 
   <script src="app.js?v=2.6.0"></script>
   <script src="camera.js?v=3.1.0"></script>
-  <script src="notifications.js?v=1.0.0"></script>
+  <script src="notifications.js?v=1.1.0"></script>
 </body>
 </html>

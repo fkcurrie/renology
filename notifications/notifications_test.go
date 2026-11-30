@@ -347,3 +347,175 @@ func TestParseDeviceLabel(t *testing.T) {
 		}
 	}
 }
+
+func TestSolarScheduleSunupSundownAndDailySummary(t *testing.T) {
+	ctx := context.Background()
+	mem := NewMemoryStore()
+	loc, _ := time.LoadLocation("America/Toronto")
+
+	// Start before sunrise on Nov 30, 2026 in Dorset, Ontario.
+	day := time.Date(2026, 11, 30, 6, 0, 0, 0, loc)
+	sun := storage.GetDorsetSunTimes(day)
+
+	ep := "https://fcm.googleapis.com/fcm/send/solar-phone"
+	_ = mem.SaveSubscription(ctx, PushSubscription{
+		ID:          SubscriptionID(ep),
+		Endpoint:    ep,
+		P256DH:      "k",
+		Auth:        "a",
+		DeviceLabel: "Android Chrome",
+	})
+
+	var (
+		mu       sync.Mutex
+		sentPush []PushPayload
+	)
+	now := day
+	eng := NewEngine(ctx, EngineConfig{
+		Store:        mem,
+		DashboardURL: "https://renology-952659886764.us-central1.run.app",
+		NowFunc:      func() time.Time { return now },
+		SyncPush:     true,
+		Sender: func(_ context.Context, msg []byte, _ *webpush.Subscription, _ *webpush.Options) (*http.Response, error) {
+			var p PushPayload
+			_ = json.Unmarshal(msg, &p)
+			mu.Lock()
+			sentPush = append(sentPush, p)
+			mu.Unlock()
+			return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		},
+	})
+
+	weather := map[string]interface{}{
+		"status": "online",
+		"measurements": map[string]interface{}{
+			"outdoor_temperature_c": -2.4,
+			"indoor_temperature_c":  14.2,
+			"daily_rain_mm":         1.2,
+			"solar_radiation_wm2":   480.0,
+		},
+	}
+	eng.UpdateContext(&models.Telemetry{
+		Timestamp:               now,
+		MACAddress:              "60:98:66:F9:84:D6",
+		BatterySOC:              76,
+		BatteryVoltage:          12.8,
+		BatteryTemperatureC:     13,
+		ControllerTemperatureC:  17,
+		PVVoltage:               22.5,
+		PVPower:                 0,
+		PowerGenerationTodayWh:  0,
+		PowerGenerationTotalKWh: 142.5,
+	}, nil, weather)
+
+	// 1. Before sunrise -> no solar alerts
+	if alerts := eng.CheckSolarSchedule(ctx); len(alerts) != 0 {
+		t.Fatalf("expected 0 solar alerts before sunrise, got %+v", alerts)
+	}
+
+	// 2. Just after sunrise -> sunup fires once
+	now = sun.Sunrise.In(loc).Add(2 * time.Minute)
+	alerts := eng.CheckSolarSchedule(ctx)
+	if len(alerts) != 1 || alerts[0].RuleKey != "sunup" || alerts[0].Category != CategorySolar {
+		t.Fatalf("expected sunup alert, got %+v", alerts)
+	}
+	if !strings.Contains(alerts[0].Body, "Outdoor -2.4°C") || !strings.Contains(alerts[0].Body, "Battery: 76%") {
+		t.Errorf("sunup body missing expected context: %s", alerts[0].Body)
+	}
+
+	// Second tick in same window -> suppressed
+	now = now.Add(5 * time.Minute)
+	if dup := eng.CheckSolarSchedule(ctx); len(dup) != 0 {
+		t.Fatalf("expected duplicate sunup suppressed, got %+v", dup)
+	}
+
+	// Simulate midday solar production + pushed HistoryResponse
+	now = time.Date(2026, 11, 30, 12, 42, 0, 0, loc)
+	hist := &models.HistoryResponse{
+		Days7d: []models.DailySummary7d{
+			{Date: "2026-11-30", EnergyWh: 465, PeakSolarWatts: 245, MaxPVVoltage: 41.8},
+		},
+		Points24h: []models.HistoryPoint24h{
+			{Timestamp: time.Date(2026, 11, 30, 7, 0, 0, 0, loc), BatterySOC: 68, BatteryVoltage: 12.6, SolarIrradiance: 10},
+			{Timestamp: time.Date(2026, 11, 30, 12, 45, 0, 0, loc), BatterySOC: 100, BatteryVoltage: 13.5, SolarIrradiance: 620},
+		},
+		Peaks: &models.PeriodPeaks{
+			Today: models.PeakRecord{
+				Voltage:           41.8,
+				SolarPowerW:       245,
+				SolarPowerTimeStr: "Today at 12:42 PM",
+			},
+		},
+	}
+	eng.UpdateContext(&models.Telemetry{
+		Timestamp:               now,
+		MACAddress:              "60:98:66:F9:84:D6",
+		BatterySOC:              94,
+		BatteryVoltage:          13.3,
+		BatteryTemperatureC:     15,
+		ControllerTemperatureC:  24,
+		PVVoltage:               41.8,
+		PVPower:                 245,
+		MaxChargingPowerToday:   245,
+		ChargingAmpHoursToday:   34,
+		PowerGenerationTodayWh:  465,
+		PowerGenerationTotalKWh: 143.0,
+	}, hist, weather)
+
+	// 3. Just after sunset -> sundown fires once
+	now = sun.Sunset.In(loc).Add(3 * time.Minute)
+	alerts = eng.CheckSolarSchedule(ctx)
+	if len(alerts) != 1 || alerts[0].RuleKey != "sundown" {
+		t.Fatalf("expected sundown alert, got %+v", alerts)
+	}
+	if !strings.Contains(alerts[0].Body, "465 Wh") || !strings.Contains(alerts[0].Body, "245W") {
+		t.Errorf("sundown body missing harvest/peak stats: %s", alerts[0].Body)
+	}
+
+	// 4. End of day (9:00 PM ET) -> daily_summary fires once with full stats
+	now = time.Date(2026, 11, 30, 21, 1, 0, 0, loc)
+	alerts = eng.CheckSolarSchedule(ctx)
+	if len(alerts) != 1 || alerts[0].RuleKey != "daily_summary" {
+		t.Fatalf("expected daily_summary alert at 21:01 ET, got %+v", alerts)
+	}
+	for _, want := range []string{"465 Wh", "34 Ah", "245W at 12:42 PM", "41.8V max", "range 68%–100%", "143.0 kWh", "-2.4°C out", "14.2°C cabin", "1.2mm rain", "620 W/m² peak sun"} {
+		if !strings.Contains(alerts[0].Body, want) {
+			t.Errorf("daily_summary body missing %q:\n%s", want, alerts[0].Body)
+		}
+	}
+
+	// 5. Restart hydration prevents re-sending daily_summary on same day
+	restarted := NewEngine(ctx, EngineConfig{
+		Store:        mem,
+		DashboardURL: "https://renology-952659886764.us-central1.run.app",
+		NowFunc:      func() time.Time { return time.Date(2026, 11, 30, 21, 15, 0, 0, loc) },
+		SyncPush:     true,
+	})
+	if dup := restarted.CheckSolarSchedule(ctx); len(dup) != 0 {
+		t.Fatalf("expected restarted engine not to double-fire daily_summary, got %+v", dup)
+	}
+	sched := restarted.GetSolarScheduleInfo()
+	if !sched.SunupSentToday || !sched.SundownSentToday || !sched.SummarySentToday {
+		t.Fatalf("expected all 3 solar flags hydrated as sent today, got %+v", sched)
+	}
+
+	// 6. Legacy AlertConfig migration defaults solar schedule toggles to enabled
+	legacy := AlertConfig{Enabled: true, LowBatteryWarnPct: 30, LowBatteryCritPct: 20}
+	migrated := legacy.Sanitize()
+	if !migrated.SunupEnabled || !migrated.SundownEnabled || !migrated.DailySummaryEnabled || migrated.DailySummaryHour != 21 {
+		t.Fatalf("legacy AlertConfig did not migrate solar defaults: %+v", migrated)
+	}
+
+	// 7. On-demand preview summary pushes cleanly
+	prevN, prevRes, err := eng.SendDailySummaryNow(ctx, ep)
+	if err != nil || prevRes.Sent != 1 || !strings.Contains(prevN.Title, "Daily Solar Summary") {
+		t.Fatalf("SendDailySummaryNow failed: n=%+v res=%+v err=%v", prevN, prevRes, err)
+	}
+
+	mu.Lock()
+	totalPushed := len(sentPush)
+	mu.Unlock()
+	if totalPushed != 4 {
+		t.Fatalf("expected 4 push messages (sunup, sundown, daily_summary, on-demand), got %d", totalPushed)
+	}
+}

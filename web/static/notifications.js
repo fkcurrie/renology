@@ -36,6 +36,10 @@ window.RenologyNotifications = (function () {
   const elAlertsMarkAllBtn = document.getElementById('alertsMarkAllBtn');
   const elTogglePushBtn = document.getElementById('togglePushBtn');
   const elTestPushBtn = document.getElementById('testPushBtn');
+  const elSendDailySummaryBtn = document.getElementById('sendDailySummaryBtn');
+  const elSchedSunrise = document.getElementById('schedSunrise');
+  const elSchedSunset = document.getElementById('schedSunset');
+  const elSchedSummary = document.getElementById('schedSummary');
   const elPushStatusMsg = document.getElementById('pushStatusMsg');
   const elPushBackendPill = document.getElementById('pushBackendPill');
   const elPushDeviceList = document.getElementById('pushDeviceList');
@@ -52,6 +56,10 @@ window.RenologyNotifications = (function () {
   const elCfgLinkMin = document.getElementById('cfgLinkStaleMin');
   const elCfgCamMin = document.getElementById('cfgCamOfflineMin');
   const elCfgRecovery = document.getElementById('cfgNotifyRecovery');
+  const elCfgSunup = document.getElementById('cfgSunupEnabled');
+  const elCfgSundown = document.getElementById('cfgSundownEnabled');
+  const elCfgDailySummary = document.getElementById('cfgDailySummaryEnabled');
+  const elCfgDailySummaryHour = document.getElementById('cfgDailySummaryHour');
   const elCfgSaveBtn = document.getElementById('cfgSaveBtn');
   const elCfgSaveStatus = document.getElementById('cfgSaveStatus');
 
@@ -278,6 +286,50 @@ window.RenologyNotifications = (function () {
     }
   }
 
+  async function sendDailySummaryNow() {
+    if (!elSendDailySummaryBtn) return;
+    elSendDailySummaryBtn.disabled = true;
+    try {
+      const body = currentPushSub ? { endpoint: currentPushSub.endpoint } : {};
+      const resp = await fetch('/api/notifications/daily-summary', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.error || `HTTP ${resp.status}`);
+      }
+      if (data.notification) {
+        seenIDs.add(data.notification.id);
+        showToast(data.notification);
+      }
+      await fetchNotifications({ silentToasts: true });
+      if (currentPushSub && data.push) {
+        updatePushUI(`<span class="notif-ok">✓ Daily stats summary sent</span> (${data.push.sent}/${data.push.total} push delivered + logged below).`);
+      } else {
+        updatePushUI('<span class="notif-ok">✓ Daily stats summary generated</span> in the notification centre.');
+      }
+    } catch (err) {
+      updatePushUI(`<span class="notif-err">Daily summary failed: ${escapeHTML(err.message)}</span>`);
+    } finally {
+      elSendDailySummaryBtn.disabled = false;
+    }
+  }
+
+  function renderSolarSchedule(sched) {
+    if (!sched) return;
+    if (elSchedSunrise) {
+      elSchedSunrise.textContent = (sched.sunrise_time || '--:--') + (sched.sunup_sent_today ? ' ✓' : '');
+    }
+    if (elSchedSunset) {
+      elSchedSunset.textContent = (sched.sunset_time || '--:--') + (sched.sundown_sent_today ? ' ✓' : '');
+    }
+    if (elSchedSummary) {
+      elSchedSummary.textContent = (sched.summary_time || '9:00 PM') + (sched.summary_sent_today ? ' ✓' : '');
+    }
+  }
+
   function showToast(n) {
     if (!elToastStack || !n) return;
     const sev = n.severity || 'info';
@@ -341,6 +393,10 @@ window.RenologyNotifications = (function () {
     if (elCfgLinkMin) elCfgLinkMin.value = Math.max(1, Math.round((cfg.link_stale_seconds ?? 180) / 60));
     if (elCfgCamMin) elCfgCamMin.value = Math.max(2, Math.round((cfg.camera_offline_seconds ?? 300) / 60));
     if (elCfgRecovery) elCfgRecovery.checked = !!cfg.notify_recovery;
+    if (elCfgSunup) elCfgSunup.checked = cfg.sunup_enabled !== false;
+    if (elCfgSundown) elCfgSundown.checked = cfg.sundown_enabled !== false;
+    if (elCfgDailySummary) elCfgDailySummary.checked = cfg.daily_summary_enabled !== false;
+    if (elCfgDailySummaryHour) elCfgDailySummaryHour.value = cfg.daily_summary_hour ?? 21;
   }
 
   async function saveAlertConfig() {
@@ -356,7 +412,11 @@ window.RenologyNotifications = (function () {
         freeze_crit_temp_c: Number(elCfgFreezeCrit?.value || 0),
         link_stale_seconds: Math.max(60, Number(elCfgLinkMin?.value || 3) * 60),
         camera_offline_seconds: Math.max(90, Number(elCfgCamMin?.value || 5) * 60),
-        notify_recovery: elCfgRecovery ? elCfgRecovery.checked : true
+        notify_recovery: elCfgRecovery ? elCfgRecovery.checked : true,
+        sunup_enabled: elCfgSunup ? elCfgSunup.checked : true,
+        sundown_enabled: elCfgSundown ? elCfgSundown.checked : true,
+        daily_summary_enabled: elCfgDailySummary ? elCfgDailySummary.checked : true,
+        daily_summary_hour: Number(elCfgDailySummaryHour?.value || 21)
       };
       const resp = await fetch('/api/notifications/config', {
         method: 'POST',
@@ -366,8 +426,9 @@ window.RenologyNotifications = (function () {
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
       populateConfigForm(data);
+      await fetchNotifications({ silentToasts: true });
       if (elCfgSaveStatus) {
-        elCfgSaveStatus.innerHTML = '<span class="notif-ok">✓ Thresholds saved</span>';
+        elCfgSaveStatus.innerHTML = '<span class="notif-ok">✓ Thresholds &amp; schedule saved</span>';
       }
     } catch (err) {
       if (elCfgSaveStatus) {
@@ -469,6 +530,9 @@ window.RenologyNotifications = (function () {
       if (data.config && !alertConfig) {
         populateConfigForm(data.config);
       }
+      if (data.solar_schedule) {
+        renderSolarSchedule(data.solar_schedule);
+      }
 
       if (!initializedFeed) {
         incoming.forEach((n) => seenIDs.add(n.id));
@@ -523,6 +587,7 @@ window.RenologyNotifications = (function () {
   if (elAlertsMarkAllBtn) elAlertsMarkAllBtn.addEventListener('click', acknowledgeAll);
   if (elTogglePushBtn) elTogglePushBtn.addEventListener('click', togglePushSubscription);
   if (elTestPushBtn) elTestPushBtn.addEventListener('click', sendTestAlert);
+  if (elSendDailySummaryBtn) elSendDailySummaryBtn.addEventListener('click', sendDailySummaryNow);
   if (elCfgSaveBtn) elCfgSaveBtn.addEventListener('click', saveAlertConfig);
 
   if (elAlertsModal) {

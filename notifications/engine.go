@@ -47,6 +47,13 @@ type Engine struct {
 	lastFreshTelemetryAt time.Time
 	lastCameraSeenAt     time.Time
 	lastRuleFiredAt      map[string]time.Time
+	latestTelemetry      *models.Telemetry
+	latestHistory        *models.HistoryResponse
+	latestWeather        *WeatherContext
+	daily                dailyRollup
+	sunupSentDate        string
+	sundownSentDate      string
+	dailySummarySentDate string
 	pushWG               sync.WaitGroup
 }
 
@@ -143,6 +150,22 @@ func (e *Engine) hydrateStateFromStore(ctx context.Context) {
 				seenCam = true
 				e.cameraOffline = (n.RuleKey == "camera_offline")
 			}
+		case CategorySolar:
+			day := n.Timestamp.In(e.loc).Format("2006-01-02")
+			switch n.RuleKey {
+			case "sunup":
+				if e.sunupSentDate == "" {
+					e.sunupSentDate = day
+				}
+			case "sundown":
+				if e.sundownSentDate == "" {
+					e.sundownSentDate = day
+				}
+			case "daily_summary":
+				if e.dailySummarySentDate == "" {
+					e.dailySummarySentDate = day
+				}
+			}
 		}
 	}
 }
@@ -200,6 +223,7 @@ func (e *Engine) StartWatchdog(ctx context.Context) {
 			return
 		case <-ticker.C:
 			e.CheckWatchdogs(ctx)
+			e.CheckSolarSchedule(ctx)
 		}
 	}
 }
@@ -243,9 +267,15 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 	}
 
 	now := e.nowFunc().UTC()
+	today := now.In(e.loc).Format("2006-01-02")
 	var pending []Notification
 
 	e.mu.Lock()
+	cp := *t
+	e.latestTelemetry = &cp
+	e.ensureRollupDateLocked(today)
+	e.updateRollupTelemetryLocked(t)
+
 	cfg := e.cfg
 	if !cfg.Enabled {
 		e.mu.Unlock()
@@ -433,6 +463,9 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 	emitted := make([]Notification, 0, len(pending))
 	for _, n := range pending {
 		emitted = append(emitted, e.emit(ctx, n))
+	}
+	if solarAlerts := e.CheckSolarSchedule(ctx); len(solarAlerts) > 0 {
+		emitted = append(emitted, solarAlerts...)
 	}
 	return emitted
 }

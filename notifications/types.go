@@ -18,6 +18,7 @@ const (
 	CategoryFreeze  = "freeze"
 	CategoryFault   = "fault"
 	CategoryLink    = "link"
+	CategorySolar   = "solar"
 	CategoryTest    = "test"
 
 	DefaultVAPIDSubject = "mailto:frank@sfle.ca"
@@ -83,36 +84,80 @@ type PushDeliveryResult struct {
 }
 
 // AlertConfig defines thresholds and toggle settings for power, battery, freeze,
-// fault, and link health alerts.
+// fault, link health, and daily solar schedule alerts.
 type AlertConfig struct {
-	Enabled              bool      `json:"enabled" firestore:"enabled"`
-	LowBatteryWarnPct    int       `json:"low_battery_warn_pct" firestore:"low_battery_warn_pct"`
-	LowBatteryCritPct    int       `json:"low_battery_crit_pct" firestore:"low_battery_crit_pct"`
-	FreezeWarnTempC      int       `json:"freeze_warn_temp_c" firestore:"freeze_warn_temp_c"`
-	FreezeCritTempC      int       `json:"freeze_crit_temp_c" firestore:"freeze_crit_temp_c"`
-	LinkStaleSeconds     int       `json:"link_stale_seconds" firestore:"link_stale_seconds"`
-	CameraOfflineSeconds int       `json:"camera_offline_seconds" firestore:"camera_offline_seconds"`
-	NotifyRecovery       bool      `json:"notify_recovery" firestore:"notify_recovery"`
-	UpdatedAt            time.Time `json:"updated_at,omitempty" firestore:"updated_at,omitempty"`
+	Enabled                 bool      `json:"enabled" firestore:"enabled"`
+	LowBatteryWarnPct       int       `json:"low_battery_warn_pct" firestore:"low_battery_warn_pct"`
+	LowBatteryCritPct       int       `json:"low_battery_crit_pct" firestore:"low_battery_crit_pct"`
+	FreezeWarnTempC         int       `json:"freeze_warn_temp_c" firestore:"freeze_warn_temp_c"`
+	FreezeCritTempC         int       `json:"freeze_crit_temp_c" firestore:"freeze_crit_temp_c"`
+	LinkStaleSeconds        int       `json:"link_stale_seconds" firestore:"link_stale_seconds"`
+	CameraOfflineSeconds    int       `json:"camera_offline_seconds" firestore:"camera_offline_seconds"`
+	NotifyRecovery          bool      `json:"notify_recovery" firestore:"notify_recovery"`
+	SunupEnabled            bool      `json:"sunup_enabled" firestore:"sunup_enabled"`
+	SundownEnabled          bool      `json:"sundown_enabled" firestore:"sundown_enabled"`
+	DailySummaryEnabled     bool      `json:"daily_summary_enabled" firestore:"daily_summary_enabled"`
+	DailySummaryHour        int       `json:"daily_summary_hour" firestore:"daily_summary_hour"`
+	SolarScheduleConfigured bool      `json:"solar_schedule_configured,omitempty" firestore:"solar_schedule_configured,omitempty"`
+	UpdatedAt               time.Time `json:"updated_at,omitempty" firestore:"updated_at,omitempty"`
+}
+
+// SolarScheduleInfo describes today's astronomical sunup/sundown and end-of-day
+// summary schedule for Dorset, Ontario along with delivery status.
+type SolarScheduleInfo struct {
+	Location         string `json:"location"`
+	Date             string `json:"date"`
+	SunriseTime      string `json:"sunrise_time"`
+	SunsetTime       string `json:"sunset_time"`
+	DayLength        string `json:"day_length"`
+	SummaryTime      string `json:"summary_time"`
+	SunupSentToday   bool   `json:"sunup_sent_today"`
+	SundownSentToday bool   `json:"sundown_sent_today"`
+	SummarySentToday bool   `json:"summary_sent_today"`
+}
+
+// WeatherContext captures live EasyWeather readings used to enrich sunup,
+// sundown, and end-of-day summary notifications.
+type WeatherContext struct {
+	Online          bool
+	OutdoorTempC    *float64
+	OutdoorHumidity *float64
+	IndoorTempC     *float64
+	IndoorHumidity  *float64
+	SolarRadWM2     *float64
+	DailyRainMM     *float64
 }
 
 // DefaultAlertConfig returns conservative defaults tuned for a 100Ah LiFePO4 off-grid bank.
 func DefaultAlertConfig() AlertConfig {
 	return AlertConfig{
-		Enabled:              true,
-		LowBatteryWarnPct:    30,
-		LowBatteryCritPct:    20,
-		FreezeWarnTempC:      2,
-		FreezeCritTempC:      0,
-		LinkStaleSeconds:     180, // 3 minutes
-		CameraOfflineSeconds: 300, // 5 minutes
-		NotifyRecovery:       true,
+		Enabled:                 true,
+		LowBatteryWarnPct:       30,
+		LowBatteryCritPct:       20,
+		FreezeWarnTempC:         2,
+		FreezeCritTempC:         0,
+		LinkStaleSeconds:        180, // 3 minutes
+		CameraOfflineSeconds:    300, // 5 minutes
+		NotifyRecovery:          true,
+		SunupEnabled:            true,
+		SundownEnabled:          true,
+		DailySummaryEnabled:     true,
+		DailySummaryHour:        21, // 9:00 PM America/Toronto
+		SolarScheduleConfigured: true,
 	}
 }
 
 // Sanitize clamps AlertConfig thresholds into safe operational bounds.
 func (c AlertConfig) Sanitize() AlertConfig {
 	def := DefaultAlertConfig()
+	if !c.SolarScheduleConfigured && c.DailySummaryHour == 0 {
+		// Upgrade legacy stored configs created before solar schedule alerts existed.
+		c.SunupEnabled = def.SunupEnabled
+		c.SundownEnabled = def.SundownEnabled
+		c.DailySummaryEnabled = def.DailySummaryEnabled
+		c.DailySummaryHour = def.DailySummaryHour
+		c.SolarScheduleConfigured = true
+	}
 	if c.LowBatteryWarnPct < 10 || c.LowBatteryWarnPct > 80 {
 		c.LowBatteryWarnPct = def.LowBatteryWarnPct
 	}
@@ -140,6 +185,10 @@ func (c AlertConfig) Sanitize() AlertConfig {
 	if c.CameraOfflineSeconds < 90 || c.CameraOfflineSeconds > 7200 {
 		c.CameraOfflineSeconds = def.CameraOfflineSeconds
 	}
+	if c.DailySummaryHour < 17 || c.DailySummaryHour > 23 {
+		c.DailySummaryHour = def.DailySummaryHour
+	}
+	c.SolarScheduleConfigured = true
 	return c
 }
 
