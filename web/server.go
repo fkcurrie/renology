@@ -26,6 +26,7 @@ import (
 
 	"renology/camera"
 	"renology/models"
+	"renology/notifications"
 	"renology/storage"
 )
 
@@ -34,24 +35,36 @@ var staticFiles embed.FS
 
 // ServerConfig configures the embedded dashboard web server.
 type ServerConfig struct {
-	ListenAddr string
-	Storage    *storage.Storage
-	Verbose    bool
-	CloudRelay bool   // Running in cloud relay mode
-	CloudToken string // Authentication token for /api/telemetry/push
+	ListenAddr         string
+	Storage            *storage.Storage
+	Verbose            bool
+	CloudRelay         bool                  // Running in cloud relay mode
+	CloudToken         string                // Authentication token for /api/telemetry/push
+	FirestoreProject   string                // Optional GCP project ID for persistent Firestore notifications
+	FirestoreDatabase  string                // Optional Firestore database ID (default "(default)")
+	DashboardURL       string                // External base URL used in Web Push click targets
+	VAPIDSubject       string                // VAPID contact URI (default mailto:frank@sfle.ca)
+	NotificationEngine *notifications.Engine // Optional pre-built notification engine (useful for tests)
 }
 
 // Server serves the kiosk web UI and telemetry REST APIs.
 type Server struct {
-	config        ServerConfig
-	httpServer    *http.Server
-	mu            sync.RWMutex
-	cachedLatest  *models.Telemetry
-	cachedWeather []byte
-	cachedHistory *models.HistoryResponse
-	cameraRelay   *camera.Relay
-	eventStore    *camera.EventStore
-	ticketSecret  []byte
+	config         ServerConfig
+	httpServer     *http.Server
+	mu             sync.RWMutex
+	cachedLatest   *models.Telemetry
+	cachedWeather  []byte
+	cachedHistory  *models.HistoryResponse
+	cameraRelay    *camera.Relay
+	eventStore     *camera.EventStore
+	notifier       *notifications.Engine
+	lastTestPushAt map[string]time.Time
+	ticketSecret   []byte
+}
+
+// Notifier returns the server's notification and Web Push engine.
+func (s *Server) Notifier() *notifications.Engine {
+	return s.notifier
 }
 
 // CameraRelay returns the underlying camera streaming relay.
@@ -88,11 +101,37 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	relay := camera.NewRelay()
 	relay.SetEventStore(eventStore)
 
+	notifier := cfg.NotificationEngine
+	if notifier == nil {
+		opts := notifications.StoreOptions{
+			FirestoreProject:  cfg.FirestoreProject,
+			FirestoreDatabase: cfg.FirestoreDatabase,
+		}
+		if cfg.Storage != nil {
+			opts.SQLiteDB = cfg.Storage.DB()
+		}
+		nStore := notifications.OpenStore(context.Background(), opts)
+		notifier = notifications.NewEngine(context.Background(), notifications.EngineConfig{
+			Store:        nStore,
+			DashboardURL: cfg.DashboardURL,
+			VAPIDSubject: cfg.VAPIDSubject,
+		})
+	}
+
 	s := &Server{
-		config:       cfg,
-		cameraRelay:  relay,
-		eventStore:   eventStore,
-		ticketSecret: secret,
+		config:         cfg,
+		cameraRelay:    relay,
+		eventStore:     eventStore,
+		notifier:       notifier,
+		lastTestPushAt: make(map[string]time.Time),
+		ticketSecret:   secret,
+	}
+
+	// On edge hosts (BLE poller / simulator), evaluate telemetry alerts on every local save.
+	if !cfg.CloudRelay && cfg.Storage != nil && s.notifier != nil {
+		cfg.Storage.SetOnSave(func(t *models.Telemetry) {
+			s.notifier.EvaluateTelemetry(context.Background(), t)
+		})
 	}
 
 	mux := http.NewServeMux()
@@ -105,6 +144,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	mux.HandleFunc("/api/weather", s.handleWeather)
 	mux.HandleFunc("/api/health", s.handleHealth)
 	mux.HandleFunc("/api/display", s.handleDisplay)
+	s.registerNotificationRoutes(mux)
 
 	// Camera streaming & event endpoints
 	mux.HandleFunc("/api/camera/status", s.handleCameraStatus)
@@ -184,6 +224,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 func (s *Server) Start(ctx context.Context) error {
 	errChan := make(chan error, 1)
 
+	if s.notifier != nil {
+		go s.notifier.StartWatchdog(ctx)
+	}
+
 	go func() {
 		log.Printf("[Web] Renology Kiosk Dashboard listening on http://localhost%s (and LAN %s)", s.config.ListenAddr, s.config.ListenAddr)
 		if err := s.httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
@@ -196,8 +240,15 @@ func (s *Server) Start(ctx context.Context) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		log.Printf("[Web] Shutting down kiosk web server...")
-		return s.httpServer.Shutdown(shutdownCtx)
+		err := s.httpServer.Shutdown(shutdownCtx)
+		if s.notifier != nil {
+			_ = s.notifier.Close()
+		}
+		return err
 	case err := <-errChan:
+		if s.notifier != nil {
+			_ = s.notifier.Close()
+		}
 		return err
 	}
 }
@@ -439,6 +490,11 @@ func (s *Server) handlePushTelemetry(w http.ResponseWriter, r *http.Request) {
 		_ = s.config.Storage.Save(payload.Telemetry)
 	}
 
+	// Evaluate power, battery, freeze, fault, and link-recovery alerts on pushed telemetry
+	if s.notifier != nil && payload.Telemetry != nil {
+		s.notifier.EvaluateTelemetry(r.Context(), payload.Telemetry)
+	}
+
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"status":      "ok",
@@ -609,6 +665,10 @@ func (s *Server) handleCameraWaitRequest(w http.ResponseWriter, r *http.Request)
 		}
 	}
 
+	if s.notifier != nil {
+		s.notifier.RecordCameraHeartbeat(r.Context())
+	}
+
 	// Disable HTTP write timeout for long polling
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
@@ -640,6 +700,10 @@ func (s *Server) handleCameraIngress(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
+	}
+
+	if s.notifier != nil {
+		s.notifier.RecordCameraHeartbeat(r.Context())
 	}
 
 	// Disable read and write deadlines for long-lived media ingestion

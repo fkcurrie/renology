@@ -3219,6 +3219,7 @@
     if (statusInterval) { clearInterval(statusInterval); statusInterval = null; }
     if (weatherInterval) { clearInterval(weatherInterval); weatherInterval = null; }
     if (historyInterval) { clearInterval(historyInterval); historyInterval = null; }
+    if (window.RenologyNotifications) window.RenologyNotifications.setAsleep(true);
   }
 
   function wakeKiosk() {
@@ -3228,6 +3229,7 @@
     if (!statusInterval) statusInterval = setInterval(fetchStatus, 5000);
     if (!weatherInterval) weatherInterval = setInterval(fetchWeather, 10000);
     if (!historyInterval) historyInterval = setInterval(fetchHistory, 60000);
+    if (window.RenologyNotifications) window.RenologyNotifications.setAsleep(false);
     fetchStatus();
     fetchWeather();
     fetchHistory();

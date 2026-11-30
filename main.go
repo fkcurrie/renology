@@ -124,12 +124,24 @@ func main() {
 
 	// 1. Start embedded Kiosk Web Server if configured
 	if *httpAddr != "" {
+		firestoreProject := os.Getenv("RENOLOGY_FIRESTORE_PROJECT")
+		if firestoreProject == "" {
+			firestoreProject = os.Getenv("GOOGLE_CLOUD_PROJECT")
+		}
+		dashboardURL := os.Getenv("RENOLOGY_DASHBOARD_URL")
+		if dashboardURL == "" {
+			dashboardURL = "https://solar.sfle.ca"
+		}
 		webServer, err := web.NewServer(web.ServerConfig{
-			ListenAddr: *httpAddr,
-			Storage:    store,
-			Verbose:    *verbose,
-			CloudRelay: *cloudRelay,
-			CloudToken: *cloudToken,
+			ListenAddr:        *httpAddr,
+			Storage:           store,
+			Verbose:           *verbose,
+			CloudRelay:        *cloudRelay,
+			CloudToken:        *cloudToken,
+			FirestoreProject:  firestoreProject,
+			FirestoreDatabase: os.Getenv("RENOLOGY_FIRESTORE_DB"),
+			DashboardURL:      dashboardURL,
+			VAPIDSubject:      os.Getenv("RENOLOGY_VAPID_SUBJECT"),
 		})
 		if err != nil {
 			log.Fatalf("Failed to initialize web server: %v", err)
@@ -537,5 +549,3 @@ func startCloudPusher(ctx context.Context, cloudURL, token string, store *storag
 		}
 	}
 }
-
-

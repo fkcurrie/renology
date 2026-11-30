@@ -1,0 +1,630 @@
+package notifications
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log"
+	"strings"
+	"sync"
+	"time"
+
+	"renology/models"
+	"renology/renogy"
+)
+
+// EngineConfig configures the notification alert evaluation engine.
+type EngineConfig struct {
+	Store        Store
+	DashboardURL string
+	VAPIDSubject string
+	Sender       PushSender       // Optional override for deterministic unit tests
+	NowFunc      func() time.Time // Optional clock override for tests
+	SyncPush     bool             // When true, Web Push runs synchronously (for deterministic tests)
+}
+
+// Engine evaluates Renology telemetry and edge heartbeats for power, battery,
+// LiFePO4 freeze guard, controller fault, and BLE/camera link health alerts,
+// persisting history for the web notification centre and broadcasting Web Push
+// notifications to subscribed Chrome Apps and browsers.
+type Engine struct {
+	store        Store
+	dashboardURL string
+	vapidSubject string
+	sender       PushSender
+	nowFunc      func() time.Time
+	syncPush     bool
+	loc          *time.Location
+
+	mu                   sync.Mutex
+	cfg                  AlertConfig
+	batteryState         int // 0=normal, 1=warning, 2=critical
+	freezeState          int // 0=normal, 1=warning, 2=critical
+	activeFaultCode      uint32
+	bleOffline           bool
+	cameraOffline        bool
+	lastFreshTelemetryAt time.Time
+	lastCameraSeenAt     time.Time
+	lastRuleFiredAt      map[string]time.Time
+	pushWG               sync.WaitGroup
+}
+
+const minRuleRefireCooldown = 5 * time.Minute
+
+// NewEngine creates an alert evaluation Engine and hydrates active alert state
+// from the most recent persisted notifications so Cloud Run restarts never spam
+// duplicate alerts.
+func NewEngine(ctx context.Context, ec EngineConfig) *Engine {
+	st := ec.Store
+	if st == nil {
+		st = NewMemoryStore()
+	}
+	dashURL := strings.TrimRight(strings.TrimSpace(ec.DashboardURL), "/")
+	if dashURL == "" {
+		dashURL = DefaultDashboardURL
+	}
+	subject := strings.TrimSpace(ec.VAPIDSubject)
+	if subject == "" {
+		subject = DefaultVAPIDSubject
+	}
+	nowFn := ec.NowFunc
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	loc, err := time.LoadLocation("America/Toronto")
+	if err != nil {
+		loc = time.UTC
+	}
+
+	cfg, err := st.GetAlertConfig(ctx)
+	if err != nil {
+		cfg = DefaultAlertConfig()
+	}
+
+	e := &Engine{
+		store:           st,
+		dashboardURL:    dashURL,
+		vapidSubject:    subject,
+		sender:          ec.Sender,
+		nowFunc:         nowFn,
+		syncPush:        ec.SyncPush,
+		loc:             loc,
+		cfg:             cfg.Sanitize(),
+		lastRuleFiredAt: make(map[string]time.Time),
+	}
+	e.hydrateStateFromStore(ctx)
+	return e
+}
+
+// hydrateStateFromStore restores active alert states from recent notifications
+// so Cloud Run scale-to-zero restarts do not duplicate already-active warnings.
+func (e *Engine) hydrateStateFromStore(ctx context.Context) {
+	items, err := e.store.ListNotifications(ctx, 40)
+	if err != nil || len(items) == 0 {
+		return
+	}
+	seenCat := make(map[string]bool)
+	seenCam := false
+	seenBLE := false
+
+	// items are newest-first.
+	for _, n := range items {
+		if _, ok := e.lastRuleFiredAt[n.RuleKey]; !ok {
+			e.lastRuleFiredAt[n.RuleKey] = n.Timestamp
+		}
+		switch n.Category {
+		case CategoryBattery:
+			if !seenCat[CategoryBattery] {
+				seenCat[CategoryBattery] = true
+				switch n.RuleKey {
+				case "battery_critical":
+					e.batteryState = 2
+				case "battery_low":
+					e.batteryState = 1
+				}
+			}
+		case CategoryFreeze:
+			if !seenCat[CategoryFreeze] {
+				seenCat[CategoryFreeze] = true
+				switch n.RuleKey {
+				case "freeze_critical":
+					e.freezeState = 2
+				case "freeze_warning":
+					e.freezeState = 1
+				}
+			}
+		case CategoryLink:
+			if !seenBLE && (n.RuleKey == "ble_offline" || n.RuleKey == "ble_restored") {
+				seenBLE = true
+				e.bleOffline = (n.RuleKey == "ble_offline")
+			}
+			if !seenCam && (n.RuleKey == "camera_offline" || n.RuleKey == "camera_restored") {
+				seenCam = true
+				e.cameraOffline = (n.RuleKey == "camera_offline")
+			}
+		}
+	}
+}
+
+// Store returns the underlying notification Store.
+func (e *Engine) Store() Store { return e.store }
+
+// Close waits briefly for in-flight Web Push deliveries and closes the Store.
+func (e *Engine) Close() error {
+	e.WaitForPendingPushes()
+	return e.store.Close()
+}
+
+// WaitForPendingPushes blocks until any background Web Push goroutines finish.
+func (e *Engine) WaitForPendingPushes() {
+	e.pushWG.Wait()
+}
+
+// GetConfig returns the active alert configuration.
+func (e *Engine) GetConfig() AlertConfig {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.cfg
+}
+
+// UpdateConfig validates, persists, and activates a new AlertConfig.
+func (e *Engine) UpdateConfig(ctx context.Context, cfg AlertConfig) (AlertConfig, error) {
+	cfg = cfg.Sanitize()
+	if err := e.store.SaveAlertConfig(ctx, cfg); err != nil {
+		return cfg, err
+	}
+	e.mu.Lock()
+	e.cfg = cfg
+	e.mu.Unlock()
+	return cfg, nil
+}
+
+// EnsureVAPIDPublicKey returns the VAPID public key (generating one if needed).
+func (e *Engine) EnsureVAPIDPublicKey(ctx context.Context) (string, error) {
+	keys, err := EnsureVAPIDKeys(ctx, e.store, e.vapidSubject)
+	if err != nil {
+		return "", err
+	}
+	return keys.PublicKey, nil
+}
+
+// StartWatchdog runs a periodic 30-second health loop that raises link-offline
+// alerts when BLE telemetry or the Cottage Camera edge worker stops checking in.
+func (e *Engine) StartWatchdog(ctx context.Context) {
+	ticker := time.NewTicker(30 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			e.CheckWatchdogs(ctx)
+		}
+	}
+}
+
+// RecordCameraHeartbeat marks the Cottage Camera edge worker as alive.
+func (e *Engine) RecordCameraHeartbeat(ctx context.Context) {
+	now := e.nowFunc().UTC()
+
+	e.mu.Lock()
+	e.lastCameraSeenAt = now
+	wasOffline := e.cameraOffline
+	cfg := e.cfg
+	if wasOffline {
+		e.cameraOffline = false
+	}
+	e.mu.Unlock()
+
+	if wasOffline && cfg.Enabled && cfg.NotifyRecovery {
+		e.emit(ctx, Notification{
+			Timestamp: now,
+			Category:  CategoryLink,
+			Severity:  SeverityRecovery,
+			RuleKey:   "camera_restored",
+			Title:     "📹 Cottage Camera Online",
+			Body:      fmt.Sprintf("Edge camera link restored at %s. Live view is available again.", now.In(e.loc).Format("3:04 PM")),
+			URL:       "/",
+			Tag:       "renology-camera-link",
+		})
+	}
+}
+
+// EvaluateTelemetry inspects a live or pushed telemetry snapshot and emits any
+// newly triggered power, battery, freeze, fault, or BLE link-recovery alerts.
+func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []Notification {
+	if t == nil {
+		return nil
+	}
+	// Ignore placeholder standby records with no real battery voltage.
+	if t.BatteryVoltage <= 0.1 {
+		return nil
+	}
+
+	now := e.nowFunc().UTC()
+	var pending []Notification
+
+	e.mu.Lock()
+	cfg := e.cfg
+	if !cfg.Enabled {
+		e.mu.Unlock()
+		return nil
+	}
+
+	// Track BLE / telemetry freshness using the sample's own timestamp so
+	// repeated pushes of a frozen cached snapshot still detect BLE drops.
+	sampleTS := t.Timestamp
+	if sampleTS.IsZero() {
+		sampleTS = now
+	}
+	if sampleTS.After(e.lastFreshTelemetryAt) {
+		e.lastFreshTelemetryAt = sampleTS
+	}
+	staleDur := time.Duration(cfg.LinkStaleSeconds) * time.Second
+	if e.bleOffline && now.Sub(sampleTS) < staleDur {
+		e.bleOffline = false
+		if cfg.NotifyRecovery {
+			pending = append(pending, Notification{
+				Timestamp: now,
+				Category:  CategoryLink,
+				Severity:  SeverityRecovery,
+				RuleKey:   "ble_restored",
+				Title:     "✅ BLE Solar Link Restored",
+				Body:      fmt.Sprintf("Live Renogy telemetry resumed at %s (Battery %d%% · %.2fV · Solar %dW).", now.In(e.loc).Format("3:04 PM"), t.BatterySOC, t.BatteryVoltage, t.PVPower),
+				URL:       "/",
+				Tag:       "renology-ble-link",
+			})
+		}
+	}
+
+	// 1. Battery Low / Critical SoC with 5% recovery hysteresis.
+	if t.BatteryVoltage > 5.0 {
+		switch {
+		case t.BatterySOC <= cfg.LowBatteryCritPct:
+			if e.batteryState < 2 && e.canFireLocked("battery_critical", now) {
+				e.batteryState = 2
+				e.lastRuleFiredAt["battery_critical"] = now
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryBattery,
+					Severity:  SeverityCritical,
+					RuleKey:   "battery_critical",
+					Title:     fmt.Sprintf("🪫 Critical Battery: %d%% (%.1fV)", t.BatterySOC, t.BatteryVoltage),
+					Body:      fmt.Sprintf("100Ah LiFePO4 bank is critically low (%d%% · %.2fV · Solar %dW). Reduce inverter load immediately.", t.BatterySOC, t.BatteryVoltage, t.PVPower),
+					URL:       "/",
+					Tag:       "renology-battery-soc",
+				})
+			}
+		case t.BatterySOC <= cfg.LowBatteryWarnPct:
+			if e.batteryState == 0 && e.canFireLocked("battery_low", now) {
+				e.batteryState = 1
+				e.lastRuleFiredAt["battery_low"] = now
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryBattery,
+					Severity:  SeverityWarning,
+					RuleKey:   "battery_low",
+					Title:     fmt.Sprintf("🔋 Low Battery Warning: %d%% (%.1fV)", t.BatterySOC, t.BatteryVoltage),
+					Body:      fmt.Sprintf("100Ah LiFePO4 bank dropped to %d%% (%.2fV · Solar %dW · %s).", t.BatterySOC, t.BatteryVoltage, t.PVPower, fallbackStr(t.ChargingStatus, "Standby")),
+					URL:       "/",
+					Tag:       "renology-battery-soc",
+				})
+			}
+		case e.batteryState > 0 && t.BatterySOC >= cfg.LowBatteryWarnPct+5:
+			e.batteryState = 0
+			if cfg.NotifyRecovery && e.canFireLocked("battery_recovered", now) {
+				e.lastRuleFiredAt["battery_recovered"] = now
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryBattery,
+					Severity:  SeverityRecovery,
+					RuleKey:   "battery_recovered",
+					Title:     fmt.Sprintf("✅ Battery Recovered: %d%% (%.1fV)", t.BatterySOC, t.BatteryVoltage),
+					Body:      fmt.Sprintf("100Ah LiFePO4 bank recharged to %d%% (%.2fV · Solar %dW).", t.BatterySOC, t.BatteryVoltage, t.PVPower),
+					URL:       "/",
+					Tag:       "renology-battery-soc",
+				})
+			}
+		}
+	}
+
+	// 2. LiFePO4 Freeze Guard with 2°C recovery hysteresis.
+	// Require populated temperature telemetry (either non-zero sensor reading or a real BLE MAC)
+	// so minimal stub records without temp fields do not falsely trigger 0°C alerts.
+	hasTempTelemetry := t.BatteryTemperatureC != 0 || t.ControllerTemperatureC != 0 || t.MACAddress != ""
+	if hasTempTelemetry && t.BatteryVoltage > 5.0 {
+		battTemp := t.BatteryTemperatureC
+		activelyCharging := t.PVPower > 5 || t.BatteryCurrent > 0.2
+		switch {
+		case battTemp <= cfg.FreezeCritTempC:
+			if e.freezeState < 2 && e.canFireLocked("freeze_critical", now) {
+				e.freezeState = 2
+				e.lastRuleFiredAt["freeze_critical"] = now
+				body := fmt.Sprintf("Battery sensor reads %d°C (controller %d°C). Below safe 0°C LiFePO4 charging threshold.", battTemp, t.ControllerTemperatureC)
+				if activelyCharging {
+					body = fmt.Sprintf("Battery sensor reads %d°C while charging (%dW / %.1fA) — verify LiFePO4 low-temp cutoff immediately!", battTemp, t.PVPower, t.BatteryCurrent)
+				}
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryFreeze,
+					Severity:  SeverityCritical,
+					RuleKey:   "freeze_critical",
+					Title:     fmt.Sprintf("❄️ LiFePO4 Freeze Alert: %d°C", battTemp),
+					Body:      body,
+					URL:       "/",
+					Tag:       "renology-freeze-guard",
+				})
+			}
+		case battTemp <= cfg.FreezeWarnTempC:
+			if e.freezeState == 0 && e.canFireLocked("freeze_warning", now) {
+				e.freezeState = 1
+				e.lastRuleFiredAt["freeze_warning"] = now
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryFreeze,
+					Severity:  SeverityWarning,
+					RuleKey:   "freeze_warning",
+					Title:     fmt.Sprintf("🧊 Freeze Guard Warning: %d°C", battTemp),
+					Body:      fmt.Sprintf("Battery temperature dropped to %d°C (controller %d°C), approaching 0°C LiFePO4 charging cutoff.", battTemp, t.ControllerTemperatureC),
+					URL:       "/",
+					Tag:       "renology-freeze-guard",
+				})
+			}
+		case e.freezeState > 0 && battTemp >= cfg.FreezeWarnTempC+2:
+			e.freezeState = 0
+			if cfg.NotifyRecovery && e.canFireLocked("freeze_recovered", now) {
+				e.lastRuleFiredAt["freeze_recovered"] = now
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryFreeze,
+					Severity:  SeverityRecovery,
+					RuleKey:   "freeze_recovered",
+					Title:     fmt.Sprintf("🛡️ Battery Freeze Safe: %d°C", battTemp),
+					Body:      fmt.Sprintf("Battery temperature warmed back to %d°C (controller %d°C). Safe for normal LiFePO4 charging.", battTemp, t.ControllerTemperatureC),
+					URL:       "/",
+					Tag:       "renology-freeze-guard",
+				})
+			}
+		}
+	}
+
+	// 3. Renogy Controller Fault Codes.
+	if t.FaultCode != 0 {
+		if t.FaultCode != e.activeFaultCode {
+			e.activeFaultCode = t.FaultCode
+			descs := t.FaultDescriptions
+			if len(descs) == 0 {
+				descs = renogy.DecodeFaultCode(t.FaultCode)
+			}
+			descText := fmt.Sprintf("Fault code 0x%X", t.FaultCode)
+			if len(descs) > 0 {
+				descText = strings.Join(descs, ", ")
+			}
+			pending = append(pending, Notification{
+				Timestamp: now,
+				Category:  CategoryFault,
+				Severity:  SeverityCritical,
+				RuleKey:   "fault_active",
+				Title:     fmt.Sprintf("⚠️ Controller Fault (0x%X)", t.FaultCode),
+				Body:      fmt.Sprintf("%s · Battery %d%% (%.2fV) · Controller %d°C.", descText, t.BatterySOC, t.BatteryVoltage, t.ControllerTemperatureC),
+				URL:       "/",
+				Tag:       "renology-controller-fault",
+			})
+		}
+	} else if e.activeFaultCode != 0 {
+		prevCode := e.activeFaultCode
+		e.activeFaultCode = 0
+		if cfg.NotifyRecovery {
+			pending = append(pending, Notification{
+				Timestamp: now,
+				Category:  CategoryFault,
+				Severity:  SeverityRecovery,
+				RuleKey:   "fault_cleared",
+				Title:     "✅ Controller Fault Cleared",
+				Body:      fmt.Sprintf("Previous fault (0x%X) cleared. Controller healthy (%d%% · %.2fV).", prevCode, t.BatterySOC, t.BatteryVoltage),
+				URL:       "/",
+				Tag:       "renology-controller-fault",
+			})
+		}
+	}
+	e.mu.Unlock()
+
+	emitted := make([]Notification, 0, len(pending))
+	for _, n := range pending {
+		emitted = append(emitted, e.emit(ctx, n))
+	}
+	return emitted
+}
+
+// CheckWatchdogs checks whether BLE telemetry or the Cottage Camera edge link
+// has gone stale beyond configured thresholds.
+func (e *Engine) CheckWatchdogs(ctx context.Context) []Notification {
+	now := e.nowFunc().UTC()
+	var pending []Notification
+
+	e.mu.Lock()
+	cfg := e.cfg
+	if !cfg.Enabled {
+		e.mu.Unlock()
+		return nil
+	}
+
+	staleDur := time.Duration(cfg.LinkStaleSeconds) * time.Second
+	if !e.lastFreshTelemetryAt.IsZero() && !e.bleOffline && now.Sub(e.lastFreshTelemetryAt) >= staleDur {
+		e.bleOffline = true
+		age := now.Sub(e.lastFreshTelemetryAt).Round(time.Second)
+		pending = append(pending, Notification{
+			Timestamp: now,
+			Category:  CategoryLink,
+			Severity:  SeverityCritical,
+			RuleKey:   "ble_offline",
+			Title:     "📡 BLE Solar Link Offline",
+			Body:      fmt.Sprintf("No fresh Renogy telemetry for %s (last reading %s). Check Surface Go 2 or BT-1 module.", formatShortDuration(age), e.lastFreshTelemetryAt.In(e.loc).Format("3:04 PM")),
+			URL:       "/",
+			Tag:       "renology-ble-link",
+		})
+	}
+
+	camDur := time.Duration(cfg.CameraOfflineSeconds) * time.Second
+	if !e.lastCameraSeenAt.IsZero() && !e.cameraOffline && now.Sub(e.lastCameraSeenAt) >= camDur {
+		e.cameraOffline = true
+		age := now.Sub(e.lastCameraSeenAt).Round(time.Second)
+		pending = append(pending, Notification{
+			Timestamp: now,
+			Category:  CategoryLink,
+			Severity:  SeverityWarning,
+			RuleKey:   "camera_offline",
+			Title:     "📹 Cottage Camera Offline",
+			Body:      fmt.Sprintf("Edge camera worker has not checked in for %s (last heartbeat %s).", formatShortDuration(age), e.lastCameraSeenAt.In(e.loc).Format("3:04 PM")),
+			URL:       "/",
+			Tag:       "renology-camera-link",
+		})
+	}
+	e.mu.Unlock()
+
+	emitted := make([]Notification, 0, len(pending))
+	for _, n := range pending {
+		emitted = append(emitted, e.emit(ctx, n))
+	}
+	return emitted
+}
+
+// SendTestNotification creates a test notification entry in the web centre and,
+// if endpoint is provided, sends a Web Push strictly to that subscribing device.
+func (e *Engine) SendTestNotification(ctx context.Context, endpoint string) (Notification, PushDeliveryResult, error) {
+	now := e.nowFunc().UTC()
+	n := Notification{
+		ID:        generateNotificationID(now, "test"),
+		Timestamp: now,
+		Category:  CategoryTest,
+		Severity:  SeverityInfo,
+		RuleKey:   "test_alert",
+		Title:     "⚡ Renology Alerts Active!",
+		Body:      fmt.Sprintf("Web & Chrome App push alerts verified at %s. You'll be notified on low battery, freeze guard, controller faults, or link loss.", now.In(e.loc).Format("3:04 PM")),
+		URL:       "/",
+		Tag:       "renology-test-alert",
+	}
+
+	var pushRes PushDeliveryResult
+	if strings.TrimSpace(endpoint) != "" {
+		payload := e.buildPushPayload(n)
+		res, err := SendPushToEndpoint(ctx, e.store, endpoint, payload, e.vapidSubject, e.sender)
+		if err != nil {
+			return n, res, err
+		}
+		pushRes = res
+		n.PushSent = res.Sent
+		n.PushTotal = res.Total
+	}
+
+	if err := e.store.SaveNotification(ctx, n); err != nil {
+		return n, pushRes, err
+	}
+	return n, pushRes, nil
+}
+
+func (e *Engine) canFireLocked(ruleKey string, now time.Time) bool {
+	if last, ok := e.lastRuleFiredAt[ruleKey]; ok && now.Sub(last) < minRuleRefireCooldown {
+		return false
+	}
+	return true
+}
+
+func (e *Engine) emit(ctx context.Context, n Notification) Notification {
+	if n.Timestamp.IsZero() {
+		n.Timestamp = e.nowFunc().UTC()
+	}
+	if n.ID == "" {
+		n.ID = generateNotificationID(n.Timestamp, n.RuleKey)
+	}
+	if n.URL == "" {
+		n.URL = "/"
+	}
+	if err := e.store.SaveNotification(ctx, n); err != nil {
+		log.Printf("[Notifications] Failed to save notification %s: %v", n.ID, err)
+	}
+
+	payload := e.buildPushPayload(n)
+	dispatch := func() {
+		pushCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		res, err := BroadcastPush(pushCtx, e.store, payload, e.vapidSubject, e.sender)
+		if err != nil {
+			log.Printf("[Notifications] Web Push broadcast error (%s): %v", n.RuleKey, err)
+			return
+		}
+		if res.Total > 0 {
+			n.PushSent = res.Sent
+			n.PushTotal = res.Total
+			_ = e.store.SaveNotification(pushCtx, n)
+			log.Printf("[Notifications] Dispatched %s (%s) -> push %d/%d", n.RuleKey, n.Severity, res.Sent, res.Total)
+		}
+	}
+
+	if e.syncPush {
+		dispatch()
+	} else {
+		e.pushWG.Add(1)
+		go func() {
+			defer e.pushWG.Done()
+			dispatch()
+		}()
+	}
+
+	return n
+}
+
+func (e *Engine) buildPushPayload(n Notification) PushPayload {
+	targetURL := n.URL
+	if targetURL == "" || targetURL == "/" {
+		targetURL = e.dashboardURL + "/?alerts=1"
+	} else if strings.HasPrefix(targetURL, "/") {
+		targetURL = e.dashboardURL + targetURL
+	}
+	return PushPayload{
+		ID:        n.ID,
+		Title:     n.Title,
+		Body:      n.Body,
+		URL:       targetURL,
+		Icon:      "/icon-192.png",
+		Badge:     "/icon-192.png",
+		Tag:       n.Tag,
+		Category:  n.Category,
+		Severity:  n.Severity,
+		Timestamp: n.Timestamp,
+	}
+}
+
+func generateNotificationID(t time.Time, ruleKey string) string {
+	b := make([]byte, 4)
+	_, _ = rand.Read(b)
+	cleanRule := strings.ReplaceAll(strings.TrimSpace(ruleKey), "_", "-")
+	if cleanRule == "" {
+		cleanRule = "alert"
+	}
+	return fmt.Sprintf("ntf_%s_%s_%s", t.UTC().Format("20060102T150405"), cleanRule, hex.EncodeToString(b))
+}
+
+func formatShortDuration(d time.Duration) string {
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	mins := int(d.Minutes())
+	if mins < 60 {
+		return fmt.Sprintf("%dm", mins)
+	}
+	hrs := mins / 60
+	rem := mins % 60
+	if rem == 0 {
+		return fmt.Sprintf("%dh", hrs)
+	}
+	return fmt.Sprintf("%dh %dm", hrs, rem)
+}
+
+func fallbackStr(s, def string) string {
+	if strings.TrimSpace(s) == "" {
+		return def
+	}
+	return s
+}

@@ -16,20 +16,21 @@ import (
 
 // Storage handles local persistence of Renogy telemetry records.
 type Storage struct {
-	mu           sync.RWMutex
-	outputDir    string
-	dbPath       string
-	db           *sql.DB
-	jsonlPath    string
-	latestPath   string
-	csvPath      string
-	csvHeaderSet bool
-	rfSurveyPath      string
-	rfHeaderSet       bool
+	mu                    sync.RWMutex
+	outputDir             string
+	dbPath                string
+	db                    *sql.DB
+	jsonlPath             string
+	latestPath            string
+	csvPath               string
+	csvHeaderSet          bool
+	rfSurveyPath          string
+	rfHeaderSet           bool
 	cachedLatest          *models.Telemetry
 	cachedHistory         *models.HistoryResponse
 	cachedHistoryTime     time.Time
 	cachedLongHistoryTime time.Time
+	onSave                func(*models.Telemetry)
 }
 
 // NewStorage initializes storage files and SQLite database in the specified directory.
@@ -81,7 +82,6 @@ func (s *Storage) Save(t *models.Telemetry) error {
 	}
 
 	s.mu.Lock()
-	defer s.mu.Unlock()
 
 	// Update fast in-memory latest telemetry snapshot
 	s.cachedLatest = t
@@ -94,15 +94,18 @@ func (s *Storage) Save(t *models.Telemetry) error {
 	// 2. Append to JSON Lines
 	jsonData, err := json.Marshal(t)
 	if err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("marshal telemetry error: %w", err)
 	}
 
 	f, err := os.OpenFile(s.jsonlPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
 	if err != nil {
+		s.mu.Unlock()
 		return fmt.Errorf("open jsonl error: %w", err)
 	}
 	if _, err := f.Write(append(jsonData, '\n')); err != nil {
 		f.Close()
+		s.mu.Unlock()
 		return fmt.Errorf("write jsonl error: %w", err)
 	}
 	f.Close()
@@ -162,6 +165,13 @@ func (s *Storage) Save(t *models.Telemetry) error {
 		csvFile.Close()
 	}
 
+	onSave := s.onSave
+	s.mu.Unlock()
+
+	if onSave != nil {
+		onSave(t)
+	}
+
 	return nil
 }
 
@@ -213,4 +223,18 @@ func (s *Storage) OutputDir() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.outputDir
+}
+
+// DB returns the underlying SQLite database handle for sibling packages (e.g. notifications).
+func (s *Storage) DB() *sql.DB {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.db
+}
+
+// SetOnSave registers a callback invoked after each telemetry record is saved.
+func (s *Storage) SetOnSave(fn func(*models.Telemetry)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.onSave = fn
 }

@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Renology">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=2.3.0">
+  <link rel="stylesheet" href="style.css?v=2.9.0">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
 </head>
 <body class="kiosk-mode">
@@ -52,6 +52,12 @@
           <span class="heartbeat-label" id="heartbeatLabel">LINK ACTIVE</span>
         </div>
         <div class="clock-display" id="clockDisplay" title="Cottage Solar Location Time (Dorset, Ontario)">12:00:00</div>
+        <button id="alertsBtn" class="kiosk-btn alerts-btn" title="Notifications &amp; Chrome App Phone Alerts">
+          <span class="alerts-bell-icon" id="alertsBellIcon">🔔</span>
+          <span class="alerts-btn-label" id="alertsBtnLabel">Alerts</span>
+          <span class="alerts-push-dot" id="alertsPushDot" style="display: none;" title="Chrome Push Active"></span>
+          <span class="alerts-unread-badge" id="alertsUnreadBadge" style="display: none;">0</span>
+        </button>
         <button id="installAppBtn" class="kiosk-btn install-app-btn" title="Install Renology as a Chrome App" style="display: none;">📲 Install App</button>
         <button id="fullscreenBtn" class="kiosk-btn" title="Toggle Fullscreen">⛶ Fullscreen</button>
       </div>
@@ -439,7 +445,115 @@
     </div>
   </div>
 
-  <script src="app.js?v=2.5.0"></script>
+  <!-- Live Web Notification Toasts -->
+  <div id="toastStack" class="toast-stack" aria-live="polite"></div>
+
+  <!-- Notification Centre & Chrome App Push Modal -->
+  <div id="alertsModal" class="alerts-modal-backdrop" style="display: none;">
+    <div class="alerts-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="alertsModalTitle">
+      <div class="alerts-modal-header">
+        <div class="alerts-modal-title-group">
+          <span class="alerts-modal-icon">🔔</span>
+          <span id="alertsModalTitle" class="alerts-modal-title">ALERTS &amp; PHONE NOTIFICATIONS</span>
+          <span id="pushBackendPill" class="alerts-backend-pill">SQLite</span>
+        </div>
+        <div class="alerts-header-actions">
+          <button id="alertsMarkAllBtn" class="camera-icon-btn" title="Mark all notifications as read">✓ Mark All Read</button>
+          <button id="alertsCloseBtn" class="camera-icon-btn close-btn" title="Close Alerts (Esc)">✕</button>
+        </div>
+      </div>
+
+      <div class="alerts-modal-body">
+        <!-- Phone / Chrome App Push Setup -->
+        <section class="alerts-push-card">
+          <div class="alerts-push-top">
+            <div>
+              <h3>📱 Chrome App &amp; Phone Push Notifications</h3>
+              <p class="alerts-push-desc">
+                Receive instant alerts on your phone (installed Chrome App or browser) for <strong>low battery</strong>, <strong>LiFePO4 freeze guard</strong>, <strong>controller faults</strong>, and <strong>BLE / camera offline</strong> events.
+              </p>
+            </div>
+          </div>
+          <div class="alerts-push-actions">
+            <button id="togglePushBtn" class="alerts-action-btn primary-action">Enable Phone / Chrome Push</button>
+            <button id="testPushBtn" class="alerts-action-btn">Send Test Web Alert</button>
+          </div>
+          <div id="pushStatusMsg" class="alerts-status-msg">Checking browser notification status…</div>
+          <div class="alerts-devices-wrap">
+            <div class="alerts-sublabel">SUBSCRIBED DEVICES</div>
+            <ul id="pushDeviceList" class="push-device-list">
+              <li class="push-device-empty">No phones or browsers subscribed yet.</li>
+            </ul>
+          </div>
+        </section>
+
+        <!-- Configurable Alert Thresholds -->
+        <details class="alerts-settings-details">
+          <summary class="alerts-settings-summary">⚙️ Alert Thresholds &amp; Rules</summary>
+          <div class="alerts-settings-grid">
+            <label class="cfg-toggle-row">
+              <input type="checkbox" id="cfgAlertsEnabled" checked>
+              <span>Enable automatic solar &amp; health alerts</span>
+            </label>
+            <label class="cfg-toggle-row">
+              <input type="checkbox" id="cfgNotifyRecovery" checked>
+              <span>Send recovery notifications when conditions return to normal</span>
+            </label>
+            <label class="cfg-field">
+              <span>Low Battery Warning (%)</span>
+              <input type="number" id="cfgLowBattWarn" min="10" max="80" value="30">
+            </label>
+            <label class="cfg-field">
+              <span>Critical Battery (%)</span>
+              <input type="number" id="cfgLowBattCrit" min="5" max="70" value="20">
+            </label>
+            <label class="cfg-field">
+              <span>Freeze Warning (°C)</span>
+              <input type="number" id="cfgFreezeWarn" min="-10" max="15" value="2">
+            </label>
+            <label class="cfg-field">
+              <span>Freeze Critical (°C)</span>
+              <input type="number" id="cfgFreezeCrit" min="-20" max="10" value="0">
+            </label>
+            <label class="cfg-field">
+              <span>BLE Link Offline (min)</span>
+              <input type="number" id="cfgLinkStaleMin" min="1" max="60" value="3">
+            </label>
+            <label class="cfg-field">
+              <span>Camera Offline (min)</span>
+              <input type="number" id="cfgCamOfflineMin" min="2" max="120" value="5">
+            </label>
+          </div>
+          <div class="alerts-settings-footer">
+            <button id="cfgSaveBtn" class="alerts-action-btn primary-action">Save Thresholds</button>
+            <span id="cfgSaveStatus" class="alerts-save-status"></span>
+          </div>
+        </details>
+
+        <!-- Notification History Feed -->
+        <section class="alerts-feed-section">
+          <div class="alerts-feed-header">
+            <span class="alerts-sublabel">RECENT ALERTS</span>
+            <div class="notif-filter-group">
+              <button class="notif-filter-btn active" data-filter="all">All</button>
+              <button class="notif-filter-btn" data-filter="unread">Unread</button>
+              <button class="notif-filter-btn" data-filter="critical">Critical</button>
+              <button class="notif-filter-btn" data-filter="battery">🔋 Battery</button>
+              <button class="notif-filter-btn" data-filter="freeze">❄️ Freeze</button>
+              <button class="notif-filter-btn" data-filter="fault">⚠️ Fault</button>
+              <button class="notif-filter-btn" data-filter="link">📡 Link</button>
+            </div>
+          </div>
+          <div id="notificationsFeed" class="notifications-feed">
+            <div class="notif-empty">Loading notifications…</div>
+          </div>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <script src="app.js?v=2.6.0"></script>
   <script src="camera.js?v=3.1.0"></script>
+  <script src="notifications.js?v=1.0.0"></script>
 </body>
 </html>

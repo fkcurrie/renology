@@ -1,0 +1,156 @@
+package notifications
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+)
+
+// MemoryStore is an in-memory Store used in unit tests and ephemeral environments.
+type MemoryStore struct {
+	mu            sync.RWMutex
+	vapid         *VAPIDKeys
+	subscriptions map[string]PushSubscription
+	notifications []Notification
+	config        AlertConfig
+}
+
+// NewMemoryStore creates an empty thread-safe MemoryStore.
+func NewMemoryStore() *MemoryStore {
+	return &MemoryStore{
+		subscriptions: make(map[string]PushSubscription),
+		config:        DefaultAlertConfig(),
+	}
+}
+
+func (m *MemoryStore) BackendName() string { return "memory" }
+func (m *MemoryStore) Close() error        { return nil }
+
+func (m *MemoryStore) GetVAPIDKeys(_ context.Context) (*VAPIDKeys, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.vapid == nil {
+		return nil, nil
+	}
+	cp := *m.vapid
+	return &cp, nil
+}
+
+func (m *MemoryStore) SaveVAPIDKeys(_ context.Context, keys VAPIDKeys) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	cp := keys
+	m.vapid = &cp
+	return nil
+}
+
+func (m *MemoryStore) SaveSubscription(_ context.Context, sub PushSubscription) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	if existing, ok := m.subscriptions[sub.ID]; ok && !existing.CreatedAt.IsZero() {
+		sub.CreatedAt = existing.CreatedAt
+	} else if sub.CreatedAt.IsZero() {
+		sub.CreatedAt = now
+	}
+	sub.UpdatedAt = now
+	m.subscriptions[sub.ID] = sub
+	return nil
+}
+
+func (m *MemoryStore) GetSubscription(_ context.Context, id string) (*PushSubscription, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	sub, ok := m.subscriptions[id]
+	if !ok {
+		return nil, nil
+	}
+	cp := sub
+	return &cp, nil
+}
+
+func (m *MemoryStore) DeleteSubscription(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.subscriptions, id)
+	return nil
+}
+
+func (m *MemoryStore) ListSubscriptions(_ context.Context) ([]PushSubscription, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]PushSubscription, 0, len(m.subscriptions))
+	for _, s := range m.subscriptions {
+		out = append(out, s)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].UpdatedAt.After(out[j].UpdatedAt)
+	})
+	return out, nil
+}
+
+func (m *MemoryStore) SaveNotification(_ context.Context, n Notification) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.notifications {
+		if m.notifications[i].ID == n.ID {
+			m.notifications[i] = n
+			return nil
+		}
+	}
+	m.notifications = append(m.notifications, n)
+	sort.Slice(m.notifications, func(i, j int) bool {
+		return m.notifications[i].Timestamp.After(m.notifications[j].Timestamp)
+	})
+	if len(m.notifications) > MaxStoredAlerts {
+		m.notifications = m.notifications[:MaxStoredAlerts]
+	}
+	return nil
+}
+
+func (m *MemoryStore) ListNotifications(_ context.Context, limit int) ([]Notification, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if limit <= 0 || limit > len(m.notifications) {
+		limit = len(m.notifications)
+	}
+	out := make([]Notification, limit)
+	copy(out, m.notifications[:limit])
+	return out, nil
+}
+
+func (m *MemoryStore) AcknowledgeNotification(_ context.Context, id string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.notifications {
+		if m.notifications[i].ID == id {
+			m.notifications[i].Acknowledged = true
+			return nil
+		}
+	}
+	return nil
+}
+
+func (m *MemoryStore) AcknowledgeAll(_ context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for i := range m.notifications {
+		m.notifications[i].Acknowledged = true
+	}
+	return nil
+}
+
+func (m *MemoryStore) GetAlertConfig(_ context.Context) (AlertConfig, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.config, nil
+}
+
+func (m *MemoryStore) SaveAlertConfig(_ context.Context, cfg AlertConfig) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.config = cfg.Sanitize()
+	m.config.UpdatedAt = time.Now().UTC()
+	return nil
+}

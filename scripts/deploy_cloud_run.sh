@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # deploy_cloud_run.sh - One-command deployment for Renology Cloud Relay on Google Cloud Run
 set -euo pipefail
+export CLOUDSDK_CORE_DISABLE_PROMPTS=1
 
 PROJECT_ID="${GCP_PROJECT:-solaria-solar}"
 REGION="${GCP_REGION:-us-central1}"
@@ -16,16 +17,24 @@ echo " Service:  ${SERVICE_NAME}"
 echo " Domain:   ${DOMAIN}"
 echo "========================================================"
 
-# Generate or read persistent sync token
-TOKEN_FILE="${HOME}/.config/renology/cloud_token.txt"
+# Resolve persistent sync token (check split-HOME fallback & existing Cloud Run service before generating)
+REAL_HOME="$(getent passwd "$(id -un)" | cut -d: -f6 || echo "${HOME}")"
+TOKEN_FILE="${RENOLOGY_TOKEN_FILE:-${HOME}/.config/renology/cloud_token.txt}"
+if [[ ! -f "${TOKEN_FILE}" && -f "${REAL_HOME}/.config/renology/cloud_token.txt" ]]; then
+    TOKEN_FILE="${REAL_HOME}/.config/renology/cloud_token.txt"
+fi
 mkdir -p "$(dirname "${TOKEN_FILE}")"
 if [[ -f "${TOKEN_FILE}" ]]; then
-    SYNC_TOKEN=$(cat "${TOKEN_FILE}")
+    SYNC_TOKEN="$(tr -d '\r\n' < "${TOKEN_FILE}")"
 else
-    SYNC_TOKEN=$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 24)
-    echo "${SYNC_TOKEN}" > "${TOKEN_FILE}"
+    SYNC_TOKEN="$(gcloud run services describe "${SERVICE_NAME}" --project "${PROJECT_ID}" --region "${REGION}" \
+        --format="value(spec.template.spec.containers[0].env.filter(name:RENOLOGY_CLOUD_TOKEN).value)" </dev/null 2>/dev/null | tr -d '\r\n' || true)"
+    if [[ -z "${SYNC_TOKEN}" ]]; then
+        SYNC_TOKEN="$(head -c 32 /dev/urandom | base64 | tr -dc 'a-zA-Z0-9' | head -c 24)"
+        echo "Generated new sync token and saved to ${TOKEN_FILE}"
+    fi
+    printf '%s' "${SYNC_TOKEN}" > "${TOKEN_FILE}"
     chmod 600 "${TOKEN_FILE}"
-    echo "Generated new sync token: ${SYNC_TOKEN}"
 fi
 
 # Ensure project exists and is active
@@ -36,8 +45,26 @@ fi
 gcloud config set project "${PROJECT_ID}"
 
 # Enable necessary Google Cloud APIs
-echo "Enabling Cloud Run and Cloud Build APIs..."
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com
+echo "Enabling Cloud Run, Cloud Build, Artifact Registry, and Firestore APIs..."
+gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com firestore.googleapis.com --project "${PROJECT_ID}"
+
+# Ensure Firestore Native database exists for persistent Web Push subscriptions & alert history
+echo "Ensuring Firestore Native database in ${REGION}..."
+if ! gcloud firestore databases list --project "${PROJECT_ID}" --format='value(name)' 2>/dev/null | grep -q '/(default)$'; then
+    gcloud firestore databases create \
+        --database='(default)' \
+        --location="${REGION}" \
+        --type=firestore-native \
+        --project="${PROJECT_ID}"
+fi
+
+# Grant the Cloud Run runtime service account Firestore access
+PROJECT_NUMBER=$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')
+COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+    --member="serviceAccount:${COMPUTE_SA}" \
+    --role="roles/datastore.user" \
+    --quiet >/dev/null
 
 # Build container image with Cloud Build and Dockerfile
 IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SERVICE_NAME}:latest"
@@ -52,8 +79,8 @@ gcloud run deploy "${SERVICE_NAME}" \
     --region "${REGION}" \
     --allow-unauthenticated \
     --use-http2 \
-    --set-env-vars RENOLOGY_CLOUD_TOKEN="${SYNC_TOKEN}" \
-    --memory 256Mi \
+    --set-env-vars "RENOLOGY_CLOUD_TOKEN=${SYNC_TOKEN},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},RENOLOGY_DASHBOARD_URL=https://${DOMAIN}" \
+    --memory 512Mi \
     --cpu 1 \
     --min-instances 0 \
     --max-instances 2
@@ -82,7 +109,7 @@ echo "  Edge Configuration (on the physical Surface Go 2):"
 echo "========================================================"
 echo "Add the following flags to your renology systemd service or command line:"
 echo "  -cloud-url ${CLOUD_RUN_URL}"
-echo "  -cloud-token ${SYNC_TOKEN}"
+echo "  -cloud-token <token from ${TOKEN_FILE}>"
 echo ""
 echo "Or configure your custom domain once DNS resolves:"
 echo "  -cloud-url https://${DOMAIN}"

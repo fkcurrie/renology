@@ -1,16 +1,22 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	webpush "github.com/SherClockHolmes/webpush-go"
+
 	"renology/camera"
 	"renology/models"
+	"renology/notifications"
 	"renology/storage"
 )
 
@@ -575,5 +581,216 @@ func TestPWAAssetsAndHeaders(t *testing.T) {
 		if !strings.HasPrefix(rec.Body.String(), pngMagic) {
 			t.Errorf("%s does not start with valid PNG header", path)
 		}
+	}
+}
+
+func TestNotificationAndWebPushEndpoints(t *testing.T) {
+	memStore := notifications.NewMemoryStore()
+
+	var (
+		mu         sync.Mutex
+		dispatched []string
+	)
+	eng := notifications.NewEngine(context.Background(), notifications.EngineConfig{
+		Store:        memStore,
+		DashboardURL: "https://solar.sfle.ca",
+		SyncPush:     true,
+		Sender: func(_ context.Context, _ []byte, s *webpush.Subscription, _ *webpush.Options) (*http.Response, error) {
+			mu.Lock()
+			dispatched = append(dispatched, s.Endpoint)
+			mu.Unlock()
+			return &http.Response{
+				StatusCode: http.StatusCreated,
+				Body:       io.NopCloser(strings.NewReader("ok")),
+			}, nil
+		},
+	})
+
+	server, err := NewServer(ServerConfig{
+		ListenAddr:         ":0",
+		CloudRelay:         true,
+		CloudToken:         "tok-secret",
+		NotificationEngine: eng,
+	})
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+
+	// 1. UI markers & Service Worker Web Push handlers
+	rec := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	html := rec.Body.String()
+	for _, marker := range []string{`id="alertsBtn"`, `id="alertsModal"`, `id="toastStack"`, `notifications.js`} {
+		if !strings.Contains(html, marker) {
+			t.Errorf("GET / missing notification UI marker %q", marker)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/sw.js", nil))
+	sw := rec.Body.String()
+	for _, marker := range []string{`addEventListener('push'`, `addEventListener('notificationclick'`, `showNotification`, `RENOLOGY_PUSH`} {
+		if !strings.Contains(sw, marker) {
+			t.Errorf("GET /sw.js missing push marker %q", marker)
+		}
+	}
+
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/notifications.js", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Header().Get("Content-Type"), "javascript") {
+		t.Fatalf("GET /notifications.js failed: status=%d ct=%q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+
+	// 2. VAPID public key auto-generation
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/notifications/push/vapid-public-key", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET vapid key status=%d", rec.Code)
+	}
+	var vapidResp struct {
+		PublicKey       string `json:"public_key"`
+		SubscriberCount int    `json:"subscriber_count"`
+		StorageBackend  string `json:"storage_backend"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &vapidResp); err != nil {
+		t.Fatalf("decode vapid response: %v", err)
+	}
+	if vapidResp.PublicKey == "" || vapidResp.StorageBackend != "memory" {
+		t.Fatalf("unexpected vapid response: %+v", vapidResp)
+	}
+
+	// 3. Reject cross-site subscribe & non-HTTPS endpoint
+	badOriginReq := httptest.NewRequest("POST", "/api/notifications/push/subscribe", strings.NewReader(`{"endpoint":"https://fcm.googleapis.com/fcm/send/a","keys":{"p256dh":"k","auth":"a"}}`))
+	badOriginReq.Header.Set("Origin", "https://evil.example.com")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, badOriginReq)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site origin, got %d", rec.Code)
+	}
+
+	badEpReq := httptest.NewRequest("POST", "/api/notifications/push/subscribe", strings.NewReader(`{"endpoint":"javascript:alert(1)","keys":{"p256dh":"k","auth":"a"}}`))
+	badEpReq.Header.Set("Origin", "https://solar.sfle.ca")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, badEpReq)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid endpoint, got %d", rec.Code)
+	}
+
+	// 4. Subscribe an Android Chrome App device
+	phoneEndpoint := "https://fcm.googleapis.com/fcm/send/android-pixel-1"
+	subReq := httptest.NewRequest("POST", "/api/notifications/push/subscribe", strings.NewReader(
+		`{"endpoint":"`+phoneEndpoint+`","keys":{"p256dh":"p256dh-val","auth":"auth-val"}}`,
+	))
+	subReq.Header.Set("Origin", "https://solar.sfle.ca")
+	subReq.Header.Set("User-Agent", "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, subReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("subscribe status=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 5. Push low-battery + controller fault telemetry -> triggers web alerts + Web Push
+	pushPayload := models.CloudSyncPayload{
+		Telemetry: &models.Telemetry{
+			Timestamp:              time.Now(),
+			MACAddress:             "60:98:66:F9:84:D6",
+			BatterySOC:             24,
+			BatteryVoltage:         12.6,
+			BatteryTemperatureC:    15,
+			ControllerTemperatureC: 25,
+			ChargingStatus:         "MPPT",
+			PVPower:                18,
+			FaultCode:              1 << 5,
+		},
+		Timestamp: time.Now(),
+	}
+	rawPush, _ := json.Marshal(pushPayload)
+	tReq := httptest.NewRequest("POST", "/api/telemetry/push", strings.NewReader(string(rawPush)))
+	tReq.Header.Set("X-Renology-Token", "tok-secret")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, tReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("telemetry push status=%d", rec.Code)
+	}
+
+	// 6. GET /api/notifications returns both alerts unread
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/api/notifications", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/notifications status=%d", rec.Code)
+	}
+	var listResp struct {
+		Notifications   []notifications.Notification `json:"notifications"`
+		UnreadCount     int                          `json:"unread_count"`
+		SubscriberCount int                          `json:"subscriber_count"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &listResp); err != nil {
+		t.Fatalf("decode notifications list: %v", err)
+	}
+	if listResp.UnreadCount != 2 || len(listResp.Notifications) != 2 || listResp.SubscriberCount != 1 {
+		t.Fatalf("unexpected notifications list: %+v", listResp)
+	}
+
+	mu.Lock()
+	pushedCount := len(dispatched)
+	mu.Unlock()
+	if pushedCount != 2 {
+		t.Fatalf("expected 2 Web Push dispatches, got %d", pushedCount)
+	}
+
+	// 7. Acknowledge all notifications
+	ackReq := httptest.NewRequest("POST", "/api/notifications/ack", strings.NewReader(`{"all":true}`))
+	ackReq.Header.Set("Origin", "https://solar.sfle.ca")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, ackReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ack status=%d", rec.Code)
+	}
+	var ackResp struct {
+		UnreadCount int `json:"unread_count"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &ackResp)
+	if ackResp.UnreadCount != 0 {
+		t.Fatalf("expected unread_count=0 after ack all, got %d", ackResp.UnreadCount)
+	}
+
+	// 8. Update alert config
+	cfgReq := httptest.NewRequest("POST", "/api/notifications/config", strings.NewReader(`{"low_battery_warn_pct":35,"low_battery_crit_pct":22}`))
+	cfgReq.Header.Set("Origin", "https://solar.sfle.ca")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, cfgReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("config update status=%d", rec.Code)
+	}
+	var cfgResp notifications.AlertConfig
+	_ = json.Unmarshal(rec.Body.Bytes(), &cfgResp)
+	if cfgResp.LowBatteryWarnPct != 35 || cfgResp.LowBatteryCritPct != 22 {
+		t.Fatalf("unexpected updated config: %+v", cfgResp)
+	}
+
+	// 9. Per-device test push & cooldown
+	testReq := httptest.NewRequest("POST", "/api/notifications/push/test", strings.NewReader(`{"endpoint":"`+phoneEndpoint+`"}`))
+	testReq.Header.Set("Origin", "https://solar.sfle.ca")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, testReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("test push status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	// Immediate second call hits 429 cooldown
+	testReq2 := httptest.NewRequest("POST", "/api/notifications/push/test", strings.NewReader(`{"endpoint":"`+phoneEndpoint+`"}`))
+	testReq2.Header.Set("Origin", "https://solar.sfle.ca")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, testReq2)
+	if rec.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 on immediate repeat test push, got %d", rec.Code)
+	}
+
+	// 10. Unsubscribe
+	unsubReq := httptest.NewRequest("POST", "/api/notifications/push/unsubscribe", strings.NewReader(`{"endpoint":"`+phoneEndpoint+`"}`))
+	unsubReq.Header.Set("Origin", "https://solar.sfle.ca")
+	rec = httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(rec, unsubReq)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("unsubscribe status=%d", rec.Code)
 	}
 }

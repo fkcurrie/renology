@@ -1,4 +1,4 @@
-// Renology Solar Kiosk Service Worker — PWA installability support.
+// Renology Solar Kiosk Service Worker — PWA installability + RFC 8291 Web Push.
 // Leaves live telemetry APIs, HTML navigations, and camera MSE streams untouched.
 self.addEventListener('install', (event) => {
   self.skipWaiting();
@@ -17,4 +17,85 @@ self.addEventListener('fetch', (event) => {
   ) {
     event.respondWith(fetch(event.request, { credentials: 'same-origin' }));
   }
+});
+
+self.addEventListener('push', (event) => {
+  let data = {
+    id: '',
+    title: 'Renology Solar Alert',
+    body: 'New power or system alert from your cottage solar monitor.',
+    url: '/?alerts=1',
+    icon: '/icon-192.png',
+    badge: '/icon-192.png',
+    tag: 'renology-alert',
+    category: 'system',
+    severity: 'info',
+    timestamp: new Date().toISOString()
+  };
+
+  try {
+    if (event.data) {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === 'object') {
+        data = Object.assign(data, parsed);
+      }
+    }
+  } catch (_) {
+    if (event.data) {
+      data.body = event.data.text();
+    }
+  }
+
+  const isCritical = data.severity === 'critical';
+  const options = {
+    body: data.body,
+    icon: data.icon || '/icon-192.png',
+    badge: data.badge || '/icon-192.png',
+    tag: data.tag || 'renology-alert',
+    renotify: true,
+    requireInteraction: isCritical,
+    vibrate: isCritical ? [250, 100, 250, 100, 350] : [180, 80, 180],
+    data: {
+      url: data.url || '/?alerts=1',
+      id: data.id || '',
+      category: data.category || '',
+      severity: data.severity || 'info'
+    }
+  };
+
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(data.title, options),
+      self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+        for (const client of windowClients) {
+          try {
+            client.postMessage({ type: 'RENOLOGY_PUSH', payload: data });
+          } catch (_) {}
+        }
+      })
+    ])
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const notifData = event.notification.data || {};
+  const targetUrl = notifData.url || '/?alerts=1';
+  const absoluteTarget = new URL(targetUrl, self.location.origin).href;
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
+      for (const client of windowClients) {
+        if (client.url.startsWith(self.location.origin) && 'focus' in client) {
+          try {
+            client.postMessage({ type: 'RENOLOGY_OPEN_ALERTS', id: notifData.id || '' });
+          } catch (_) {}
+          return client.focus();
+        }
+      }
+      if (self.clients.openWindow) {
+        return self.clients.openWindow(absoluteTarget);
+      }
+    })
+  );
 });
