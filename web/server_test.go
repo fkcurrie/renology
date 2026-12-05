@@ -632,7 +632,7 @@ func TestNotificationAndWebPushEndpoints(t *testing.T) {
 	rec = httptest.NewRecorder()
 	server.httpServer.Handler.ServeHTTP(rec, httptest.NewRequest("GET", "/sw.js", nil))
 	sw := rec.Body.String()
-	for _, marker := range []string{`addEventListener('push'`, `addEventListener('notificationclick'`, `showNotification`, `RENOLOGY_PUSH`} {
+	for _, marker := range []string{`addEventListener('push'`, `addEventListener('notificationclick'`, `showNotification`, `RENOLOGY_PUSH`, `getNotifications`, `RENOLOGY_CLEAR_PUSH_TRAY`} {
 		if !strings.Contains(sw, marker) {
 			t.Errorf("GET /sw.js missing push marker %q", marker)
 		}

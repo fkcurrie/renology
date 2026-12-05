@@ -103,73 +103,130 @@ func NewEngine(ctx context.Context, ec EngineConfig) *Engine {
 		lastRuleFiredAt: make(map[string]time.Time),
 	}
 	e.hydrateStateFromStore(ctx)
+	// Compact any pre-existing banked-up or expired alerts on startup.
+	_ = e.PruneStaleNotifications(ctx)
 	return e
 }
 
 // hydrateStateFromStore restores active alert states from recent notifications
-// so Cloud Run scale-to-zero restarts do not duplicate already-active warnings.
+// and daily solar claims so restarts do not duplicate already-active warnings
+// or lose track of today's solar schedule when newer alerts supersede older ones.
 func (e *Engine) hydrateStateFromStore(ctx context.Context) {
-	items, err := e.store.ListNotifications(ctx, 40)
-	if err != nil || len(items) == 0 {
-		return
-	}
-	seenCat := make(map[string]bool)
-	seenCam := false
-	seenBLE := false
+	items, err := e.store.ListNotifications(ctx, MaxStoredAlerts)
+	if err == nil && len(items) > 0 {
+		seenCat := make(map[string]bool)
+		seenCam := false
+		seenBLE := false
 
-	// items are newest-first.
-	for _, n := range items {
-		if _, ok := e.lastRuleFiredAt[n.RuleKey]; !ok {
-			e.lastRuleFiredAt[n.RuleKey] = n.Timestamp
-		}
-		switch n.Category {
-		case CategoryBattery:
-			if !seenCat[CategoryBattery] {
-				seenCat[CategoryBattery] = true
+		// items are newest-first.
+		for _, n := range items {
+			if _, ok := e.lastRuleFiredAt[n.RuleKey]; !ok {
+				e.lastRuleFiredAt[n.RuleKey] = n.Timestamp
+			}
+			switch n.Category {
+			case CategoryBattery:
+				if !seenCat[CategoryBattery] {
+					seenCat[CategoryBattery] = true
+					switch n.RuleKey {
+					case "battery_critical":
+						e.batteryState = 2
+					case "battery_low":
+						e.batteryState = 1
+					}
+				}
+			case CategoryFreeze:
+				if !seenCat[CategoryFreeze] {
+					seenCat[CategoryFreeze] = true
+					switch n.RuleKey {
+					case "freeze_critical":
+						e.freezeState = 2
+					case "freeze_warning":
+						e.freezeState = 1
+					}
+				}
+			case CategoryLink:
+				if !seenBLE && (n.RuleKey == "ble_offline" || n.RuleKey == "ble_restored") {
+					seenBLE = true
+					e.bleOffline = (n.RuleKey == "ble_offline")
+				}
+				if !seenCam && (n.RuleKey == "camera_offline" || n.RuleKey == "camera_restored") {
+					seenCam = true
+					e.cameraOffline = (n.RuleKey == "camera_offline")
+				}
+			case CategorySolar:
+				day := n.Timestamp.In(e.loc).Format("2006-01-02")
 				switch n.RuleKey {
-				case "battery_critical":
-					e.batteryState = 2
-				case "battery_low":
-					e.batteryState = 1
-				}
-			}
-		case CategoryFreeze:
-			if !seenCat[CategoryFreeze] {
-				seenCat[CategoryFreeze] = true
-				switch n.RuleKey {
-				case "freeze_critical":
-					e.freezeState = 2
-				case "freeze_warning":
-					e.freezeState = 1
-				}
-			}
-		case CategoryLink:
-			if !seenBLE && (n.RuleKey == "ble_offline" || n.RuleKey == "ble_restored") {
-				seenBLE = true
-				e.bleOffline = (n.RuleKey == "ble_offline")
-			}
-			if !seenCam && (n.RuleKey == "camera_offline" || n.RuleKey == "camera_restored") {
-				seenCam = true
-				e.cameraOffline = (n.RuleKey == "camera_offline")
-			}
-		case CategorySolar:
-			day := n.Timestamp.In(e.loc).Format("2006-01-02")
-			switch n.RuleKey {
-			case "sunup":
-				if e.sunupSentDate == "" {
-					e.sunupSentDate = day
-				}
-			case "sundown":
-				if e.sundownSentDate == "" {
-					e.sundownSentDate = day
-				}
-			case "daily_summary":
-				if e.dailySummarySentDate == "" {
-					e.dailySummarySentDate = day
+				case "sunup":
+					if e.sunupSentDate == "" {
+						e.sunupSentDate = day
+					}
+				case "sundown":
+					if e.sundownSentDate == "" {
+						e.sundownSentDate = day
+					}
+				case "daily_summary":
+					if e.dailySummarySentDate == "" {
+						e.dailySummarySentDate = day
+					}
 				}
 			}
 		}
 	}
+
+	// Restore today's solar dispatch flags directly from solar_event_claims so
+	// GetSolarScheduleInfo stays accurate even when sundown/summary replaced sunup.
+	today := e.nowFunc().UTC().In(e.loc).Format("2006-01-02")
+	if e.sunupSentDate != today {
+		if ok, err := e.store.HasDailySolarEvent(ctx, today, "sunup"); err == nil && ok {
+			e.sunupSentDate = today
+		}
+	}
+	if e.sundownSentDate != today {
+		if ok, err := e.store.HasDailySolarEvent(ctx, today, "sundown"); err == nil && ok {
+			e.sundownSentDate = today
+		}
+	}
+	if e.dailySummarySentDate != today {
+		if ok, err := e.store.HasDailySolarEvent(ctx, today, "daily_summary"); err == nil && ok {
+			e.dailySummarySentDate = today
+		}
+	}
+}
+
+// PruneStaleNotifications compacts stored alerts to the latest entry per topic
+// within the rolling recency window.
+func (e *Engine) PruneStaleNotifications(ctx context.Context) error {
+	return e.store.PruneNotifications(ctx, e.nowFunc().UTC())
+}
+
+// ListRecentNotifications returns only the non-expired latest alert per topic
+// (capped at limit / MaxStoredAlerts) and prunes any newly expired records in
+// the background so idle alerts never linger past their recency window.
+func (e *Engine) ListRecentNotifications(ctx context.Context, limit int) ([]Notification, error) {
+	if limit <= 0 || limit > MaxStoredAlerts {
+		limit = MaxStoredAlerts
+	}
+	items, err := e.store.ListNotifications(ctx, MaxStoredAlerts)
+	if err != nil {
+		return nil, err
+	}
+	now := e.nowFunc().UTC()
+	kept, deleteIDs := CompactNotifications(items, now, "", limit)
+	if len(deleteIDs) > 0 {
+		if e.syncPush {
+			_ = e.store.PruneNotifications(ctx, now)
+		} else {
+			go func(ref time.Time) {
+				pruneCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				_ = e.store.PruneNotifications(pruneCtx, ref)
+			}(now)
+		}
+	}
+	if kept == nil {
+		return []Notification{}, nil
+	}
+	return kept, nil
 }
 
 // Store returns the underlying notification Store.
@@ -215,10 +272,13 @@ func (e *Engine) EnsureVAPIDPublicKey(ctx context.Context) (string, error) {
 }
 
 // StartWatchdog runs a periodic 30-second health loop that raises link-offline
-// alerts when BLE telemetry or the Cottage Camera edge worker stops checking in.
+// alerts when BLE telemetry or the Cottage Camera edge worker stops checking in,
+// checks daily solar schedule events, and periodically prunes expired alerts.
 func (e *Engine) StartWatchdog(ctx context.Context) {
 	ticker := time.NewTicker(30 * time.Second)
+	pruneTicker := time.NewTicker(15 * time.Minute)
 	defer ticker.Stop()
+	defer pruneTicker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
@@ -226,6 +286,8 @@ func (e *Engine) StartWatchdog(ctx context.Context) {
 		case <-ticker.C:
 			e.CheckWatchdogs(ctx)
 			e.CheckSolarSchedule(ctx)
+		case <-pruneTicker.C:
+			_ = e.PruneStaleNotifications(ctx)
 		}
 	}
 }
@@ -593,7 +655,7 @@ func (e *Engine) SendTestNotification(ctx context.Context, endpoint string, broa
 		Title:     "⚡ Renology Alerts Active!",
 		Body:      fmt.Sprintf("Web & Chrome App push alerts verified at %s. You'll be notified on sunup, sundown, daily stats, low battery, freeze guard, faults, and link loss.", now.In(e.loc).Format("3:04 PM")),
 		URL:       "/",
-		Tag:       fmt.Sprintf("renology-test-%d", now.Unix()),
+		Tag:       "renology-test",
 	}
 
 	var pushRes PushDeliveryResult

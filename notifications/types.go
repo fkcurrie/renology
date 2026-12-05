@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"sort"
 	"strings"
 	"time"
 )
@@ -23,7 +24,12 @@ const (
 
 	DefaultVAPIDSubject = "mailto:frank@sfle.ca"
 	DefaultDashboardURL = "https://solar.sfle.ca"
-	MaxStoredAlerts     = 200
+
+	// Alerts keep only the latest entry per logical topic within a rolling
+	// recency window so notifications never bank up over days.
+	MaxStoredAlerts   = 10
+	MaxAlertAge       = 24 * time.Hour
+	MaxActiveAlertAge = 48 * time.Hour
 )
 
 // Notification represents a single web-interface and/or Web Push alert event.
@@ -225,6 +231,7 @@ type Store interface {
 
 	SaveNotification(ctx context.Context, n Notification) error
 	ListNotifications(ctx context.Context, limit int) ([]Notification, error)
+	PruneNotifications(ctx context.Context, now time.Time) error
 	AcknowledgeNotification(ctx context.Context, id string) error
 	AcknowledgeAll(ctx context.Context) error
 
@@ -236,8 +243,122 @@ type Store interface {
 	// Returns true only for the single winner that should dispatch the alert.
 	ClaimDailySolarEvent(ctx context.Context, date, eventType string) (bool, error)
 
+	// HasDailySolarEvent reports whether a daily solar event was already claimed
+	// for date so restart hydration stays accurate even after newer solar alerts
+	// replace earlier ones in the notifications feed.
+	HasDailySolarEvent(ctx context.Context, date, eventType string) (bool, error)
+
 	BackendName() string
 	Close() error
+}
+
+// CanonicalAlertSlot maps a notification's tag and rule key onto a stable
+// replacement slot so newer alerts for the same topic supersede older ones
+// instead of banking up over time. Legacy date- or timestamp-suffixed tags are
+// normalised onto their canonical slot so pre-existing backlogs compact cleanly.
+func CanonicalAlertSlot(tag, ruleKey string) string {
+	rk := strings.TrimSpace(ruleKey)
+	t := strings.TrimSpace(tag)
+
+	switch rk {
+	case "sunup", "sundown", "daily_summary", "daily_summary_preview":
+		return "renology-solar-daily"
+	case "test_alert":
+		return "renology-test"
+	}
+
+	switch {
+	case strings.HasPrefix(t, "renology-sunup-"),
+		strings.HasPrefix(t, "renology-sundown-"),
+		strings.HasPrefix(t, "renology-daily-summary-"),
+		strings.HasPrefix(t, "renology-daily-preview-"):
+		return "renology-solar-daily"
+	case strings.HasPrefix(t, "renology-test-"):
+		return "renology-test"
+	}
+
+	if t != "" {
+		return t
+	}
+	if rk != "" {
+		return "rule:" + rk
+	}
+	return "renology-alert"
+}
+
+// IsNotificationExpired reports whether n has aged past Renology's rolling
+// recency window relative to now. Routine/recovery alerts age out after 24h;
+// active warning/critical alerts stay visible for up to 48h unless superseded
+// earlier by a recovery or newer status in the same slot.
+func IsNotificationExpired(n Notification, now time.Time) bool {
+	if now.IsZero() || n.Timestamp.IsZero() {
+		return false
+	}
+	age := now.Sub(n.Timestamp)
+	if age <= 0 {
+		return false
+	}
+	limit := MaxAlertAge
+	if n.Severity == SeverityWarning || n.Severity == SeverityCritical {
+		limit = MaxActiveAlertAge
+	}
+	return age > limit
+}
+
+// CompactNotifications deduplicates alerts to at most one latest notification
+// per canonical topic slot, drops entries older than the rolling recency window,
+// and caps the surviving list at maxKeep (default MaxStoredAlerts). When keepID
+// is non-empty, it wins timestamp ties within the same slot.
+func CompactNotifications(items []Notification, now time.Time, keepID string, maxKeep int) ([]Notification, []string) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if maxKeep <= 0 || maxKeep > MaxStoredAlerts {
+		maxKeep = MaxStoredAlerts
+	}
+
+	sorted := make([]Notification, len(items))
+	copy(sorted, items)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if !sorted[i].Timestamp.Equal(sorted[j].Timestamp) {
+			return sorted[i].Timestamp.After(sorted[j].Timestamp)
+		}
+		if keepID != "" {
+			if sorted[i].ID == keepID && sorted[j].ID != keepID {
+				return true
+			}
+			if sorted[j].ID == keepID && sorted[i].ID != keepID {
+				return false
+			}
+		}
+		return sorted[i].ID > sorted[j].ID
+	})
+
+	refNow := now
+	if !sorted[0].Timestamp.IsZero() && sorted[0].Timestamp.After(refNow) {
+		refNow = sorted[0].Timestamp
+	}
+
+	seenSlots := make(map[string]bool, len(sorted))
+	kept := make([]Notification, 0, min(len(sorted), maxKeep))
+	var deleteIDs []string
+
+	for _, n := range sorted {
+		slot := CanonicalAlertSlot(n.Tag, n.RuleKey)
+		if seenSlots[slot] {
+			deleteIDs = append(deleteIDs, n.ID)
+			continue
+		}
+		// Mark the slot seen before checking expiry so an older superseded warning
+		// can never resurface after a newer recovery alert ages out.
+		seenSlots[slot] = true
+		if IsNotificationExpired(n, refNow) || len(kept) >= maxKeep {
+			deleteIDs = append(deleteIDs, n.ID)
+			continue
+		}
+		kept = append(kept, n)
+	}
+	return kept, deleteIDs
 }
 
 // StoreOptions configures how OpenStore picks Firestore vs SQLite vs Memory.

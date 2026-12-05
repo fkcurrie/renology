@@ -192,6 +192,14 @@ func (s *SQLiteStore) SaveNotification(ctx context.Context, n Notification) erro
 		`INSERT INTO notifications (id, timestamp, category, severity, rule_key, title, body, url, tag, acknowledged, push_sent, push_total)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(id) DO UPDATE SET
+		   timestamp = excluded.timestamp,
+		   category = excluded.category,
+		   severity = excluded.severity,
+		   rule_key = excluded.rule_key,
+		   title = excluded.title,
+		   body = excluded.body,
+		   url = excluded.url,
+		   tag = excluded.tag,
 		   acknowledged = excluded.acknowledged,
 		   push_sent = excluded.push_sent,
 		   push_total = excluded.push_total`,
@@ -202,18 +210,13 @@ func (s *SQLiteStore) SaveNotification(ctx context.Context, n Notification) erro
 		return err
 	}
 
-	// Keep the notifications table bounded for eMMC longevity on the Surface Go 2.
-	_, _ = s.db.ExecContext(ctx,
-		`DELETE FROM notifications WHERE id NOT IN (
-			SELECT id FROM notifications ORDER BY timestamp DESC LIMIT ?
-		)`, MaxStoredAlerts,
-	)
-	return nil
+	// Replace superseded topic alerts and prune aged/overflow rows for eMMC longevity.
+	return s.pruneNotifications(ctx, n.Timestamp, n.ID)
 }
 
 func (s *SQLiteStore) ListNotifications(ctx context.Context, limit int) ([]Notification, error) {
 	if limit <= 0 || limit > MaxStoredAlerts {
-		limit = 50
+		limit = MaxStoredAlerts
 	}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, timestamp, category, severity, rule_key, title, body,
@@ -241,6 +244,67 @@ func (s *SQLiteStore) ListNotifications(ctx context.Context, limit int) ([]Notif
 		out = append(out, n)
 	}
 	return out, rows.Err()
+}
+
+func (s *SQLiteStore) PruneNotifications(ctx context.Context, now time.Time) error {
+	return s.pruneNotifications(ctx, now, "")
+}
+
+func (s *SQLiteStore) pruneNotifications(ctx context.Context, refNow time.Time, keepID string) error {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, timestamp, category, severity, rule_key, title, body,
+		        COALESCE(url, ''), COALESCE(tag, ''), acknowledged, push_sent, push_total
+		 FROM notifications ORDER BY timestamp DESC`,
+	)
+	if err != nil {
+		return err
+	}
+
+	var all []Notification
+	for rows.Next() {
+		var (
+			n     Notification
+			tsStr string
+		)
+		if err := rows.Scan(
+			&n.ID, &tsStr, &n.Category, &n.Severity, &n.RuleKey,
+			&n.Title, &n.Body, &n.URL, &n.Tag, &n.Acknowledged, &n.PushSent, &n.PushTotal,
+		); err != nil {
+			rows.Close()
+			return err
+		}
+		n.Timestamp = parseSQLiteTime(tsStr)
+		all = append(all, n)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+
+	_, deleteIDs := CompactNotifications(all, refNow, keepID, MaxStoredAlerts)
+	if len(deleteIDs) == 0 {
+		return nil
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	stmt, err := tx.PrepareContext(ctx, `DELETE FROM notifications WHERE id = ?`)
+	if err != nil {
+		_ = tx.Rollback()
+		return err
+	}
+	for _, id := range deleteIDs {
+		if _, err := stmt.ExecContext(ctx, id); err != nil {
+			_ = stmt.Close()
+			_ = tx.Rollback()
+			return err
+		}
+	}
+	_ = stmt.Close()
+	return tx.Commit()
 }
 
 func (s *SQLiteStore) AcknowledgeNotification(ctx context.Context, id string) error {
@@ -297,6 +361,21 @@ func (s *SQLiteStore) ClaimDailySolarEvent(ctx context.Context, date, eventType 
 		return false, err
 	}
 	return affected == 1, nil
+}
+
+func (s *SQLiteStore) HasDailySolarEvent(ctx context.Context, date, eventType string) (bool, error) {
+	var exists int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT 1 FROM solar_event_claims WHERE claim_key = ?`,
+		date+":"+eventType,
+	).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func (s *SQLiteStore) GetPanelScan(ctx context.Context) (*models.PanelScanReport, error) {

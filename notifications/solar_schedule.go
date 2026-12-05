@@ -318,7 +318,7 @@ func (e *Engine) SendDailySummaryNow(ctx context.Context, endpoint string, broad
 
 	n.ID = generateNotificationID(now, "daily-summary")
 	n.RuleKey = "daily_summary_preview"
-	n.Tag = fmt.Sprintf("renology-daily-preview-%d", now.Unix())
+	n.Tag = "renology-solar-daily"
 
 	var pushRes PushDeliveryResult
 	payload := e.buildPushPayload(n)
@@ -381,7 +381,7 @@ func (e *Engine) buildSunupNotificationLocked(now time.Time, sun *models.SunTime
 		Title:     fmt.Sprintf("🌅 Sunup in Dorset — %s", sunriseStr),
 		Body:      strings.Join(parts, " | "),
 		URL:       "/",
-		Tag:       fmt.Sprintf("renology-sunup-%s", now.In(e.loc).Format("2006-01-02")),
+		Tag:       "renology-solar-daily",
 	}
 }
 
@@ -412,7 +412,7 @@ func (e *Engine) buildSundownNotificationLocked(now time.Time, sun *models.SunTi
 		Title:     fmt.Sprintf("🌇 Sundown in Dorset — %s", sunsetStr),
 		Body:      strings.Join(parts, " · "),
 		URL:       "/",
-		Tag:       fmt.Sprintf("renology-sundown-%s", now.In(e.loc).Format("2006-01-02")),
+		Tag:       "renology-solar-daily",
 	}
 }
 
@@ -648,6 +648,6 @@ func (e *Engine) buildDailySummaryNotificationLocked(now time.Time, sun *models.
 		Title:     fmt.Sprintf("📊 Daily Solar Summary — %s", dateLabel),
 		Body:      strings.Join(lines, "\n"),
 		URL:       "/",
-		Tag:       fmt.Sprintf("renology-daily-summary-%s", nowLoc.Format("2006-01-02")),
+		Tag:       "renology-solar-daily",
 	}
 }

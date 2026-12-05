@@ -152,13 +152,17 @@ func (s *FirestoreStore) SaveNotification(ctx context.Context, n Notification) e
 	if n.Timestamp.IsZero() {
 		n.Timestamp = time.Now().UTC()
 	}
-	_, err := s.client.Collection(fsNotificationsCollection).Doc(n.ID).Set(ctx, n)
-	return err
+	if _, err := s.client.Collection(fsNotificationsCollection).Doc(n.ID).Set(ctx, n); err != nil {
+		return err
+	}
+	// Replace superseded same-topic alerts and remove aged/overflow docs so
+	// Firestore never banks up notifications over time.
+	return s.pruneNotifications(ctx, n.Timestamp, n.ID)
 }
 
 func (s *FirestoreStore) ListNotifications(ctx context.Context, limit int) ([]Notification, error) {
 	if limit <= 0 || limit > MaxStoredAlerts {
-		limit = 50
+		limit = MaxStoredAlerts
 	}
 	iter := s.client.Collection(fsNotificationsCollection).
 		OrderBy("timestamp", firestore.Desc).
@@ -182,6 +186,66 @@ func (s *FirestoreStore) ListNotifications(ctx context.Context, limit int) ([]No
 		out = append(out, n)
 	}
 	return out, nil
+}
+
+func (s *FirestoreStore) PruneNotifications(ctx context.Context, now time.Time) error {
+	return s.pruneNotifications(ctx, now, "")
+}
+
+func (s *FirestoreStore) pruneNotifications(ctx context.Context, refNow time.Time, keepID string) error {
+	iter := s.client.Collection(fsNotificationsCollection).
+		OrderBy("timestamp", firestore.Desc).
+		Limit(500).
+		Documents(ctx)
+	defer iter.Stop()
+
+	var all []Notification
+	refs := make(map[string]*firestore.DocumentRef)
+	for {
+		doc, err := iter.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		var n Notification
+		if err := doc.DataTo(&n); err != nil {
+			continue
+		}
+		if n.ID == "" {
+			n.ID = doc.Ref.ID
+		}
+		all = append(all, n)
+		refs[n.ID] = doc.Ref
+	}
+
+	_, deleteIDs := CompactNotifications(all, refNow, keepID, MaxStoredAlerts)
+	if len(deleteIDs) == 0 {
+		return nil
+	}
+
+	bw := s.client.BulkWriter(ctx)
+	var jobs []*firestore.BulkWriterJob
+	for _, id := range deleteIDs {
+		ref, ok := refs[id]
+		if !ok {
+			ref = s.client.Collection(fsNotificationsCollection).Doc(id)
+		}
+		job, err := bw.Delete(ref)
+		if err != nil {
+			bw.End()
+			return err
+		}
+		jobs = append(jobs, job)
+	}
+	bw.End()
+	for _, j := range jobs {
+		if _, err := j.Results(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *FirestoreStore) AcknowledgeNotification(ctx context.Context, id string) error {
@@ -259,6 +323,18 @@ func (s *FirestoreStore) ClaimDailySolarEvent(ctx context.Context, date, eventTy
 	})
 	if err != nil {
 		if status.Code(err) == codes.AlreadyExists {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+func (s *FirestoreStore) HasDailySolarEvent(ctx context.Context, date, eventType string) (bool, error) {
+	docID := date + "_" + eventType
+	_, err := s.client.Collection(fsSolarClaimsCollection).Doc(docID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
 			return false, nil
 		}
 		return false, err

@@ -47,11 +47,14 @@ self.addEventListener('push', (event) => {
   }
 
   const isCritical = data.severity === 'critical';
+  const tag = data.tag || 'renology-alert';
+  const nowMs = Date.now();
+  const MAX_TRAY_CRITICAL_AGE_MS = 24 * 60 * 60 * 1000;
   const options = {
     body: data.body,
     icon: data.icon || '/icon-192.png',
     badge: data.badge || '/icon-192.png',
-    tag: data.tag || 'renology-alert',
+    tag,
     renotify: true,
     requireInteraction: isCritical,
     vibrate: isCritical ? [250, 100, 250, 100, 350] : [180, 80, 180],
@@ -59,12 +62,26 @@ self.addEventListener('push', (event) => {
       url: data.url || '/?alerts=1',
       id: data.id || '',
       category: data.category || '',
-      severity: data.severity || 'info'
+      severity: data.severity || 'info',
+      timestamp: data.timestamp || new Date(nowMs).toISOString()
     }
   };
 
   event.waitUntil(
-    self.registration.showNotification(data.title, options).then(() =>
+    self.registration.getNotifications().then((existing) => {
+      for (const prev of existing) {
+        const prevData = prev.data || {};
+        const prevCritical = prevData.severity === 'critical';
+        const prevTs = prevData.timestamp ? Date.parse(prevData.timestamp) : 0;
+        const prevStale = !prevTs || (nowMs - prevTs) > MAX_TRAY_CRITICAL_AGE_MS;
+        // Replace same-topic notifications and clear prior non-critical or stale
+        // alerts so the phone shade never banks up old notifications over time.
+        if (prev.tag === tag || !prevCritical || prevStale) {
+          prev.close();
+        }
+      }
+      return self.registration.showNotification(data.title, options);
+    }).then(() =>
       self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windowClients) => {
         for (const client of windowClients) {
           try {
@@ -74,6 +91,16 @@ self.addEventListener('push', (event) => {
       }).catch(() => {})
     )
   );
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'RENOLOGY_CLEAR_PUSH_TRAY') {
+    event.waitUntil(
+      self.registration.getNotifications().then((existing) => {
+        for (const n of existing) n.close();
+      }).catch(() => {})
+    );
+  }
 });
 
 self.addEventListener('notificationclick', (event) => {

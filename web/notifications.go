@@ -62,14 +62,17 @@ func (s *Server) handleNotificationsList(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	limit := 40
+	limit := notifications.MaxStoredAlerts
 	if raw := r.URL.Query().Get("limit"); raw != "" {
-		if n, err := strconv.Atoi(raw); err == nil && n > 0 && n <= notifications.MaxStoredAlerts {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			if n > notifications.MaxStoredAlerts {
+				n = notifications.MaxStoredAlerts
+			}
 			limit = n
 		}
 	}
 
-	items, err := s.notifier.Store().ListNotifications(r.Context(), limit)
+	items, err := s.notifier.ListRecentNotifications(r.Context(), limit)
 	if err != nil {
 		writeNotificationJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 		return
@@ -134,7 +137,7 @@ func (s *Server) handleNotificationsAck(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	items, _ := s.notifier.Store().ListNotifications(r.Context(), 100)
+	items, _ := s.notifier.ListRecentNotifications(r.Context(), notifications.MaxStoredAlerts)
 	unread := 0
 	for _, n := range items {
 		if !n.Acknowledged {

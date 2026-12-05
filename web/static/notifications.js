@@ -417,8 +417,16 @@ window.RenologyNotifications = (function () {
   function showToast(n) {
     if (!elToastStack || !n) return;
     const sev = n.severity || 'info';
+    const slotTag = String(n.tag || n.rule_key || n.category || 'renology-alert');
+    // Replace any already-visible toast for the same topic so toasts never stack up.
+    Array.from(elToastStack.children).forEach((existing) => {
+      if (existing.getAttribute('data-slot-tag') === slotTag) {
+        elToastStack.removeChild(existing);
+      }
+    });
     const toast = document.createElement('div');
     toast.className = `renology-toast severity-${sev}`;
+    toast.setAttribute('data-slot-tag', slotTag);
     toast.setAttribute('role', sev === 'critical' ? 'alert' : 'status');
     toast.innerHTML = `
       <div class="toast-body-wrap">
@@ -444,14 +452,23 @@ window.RenologyNotifications = (function () {
       openModal();
     });
 
-    // Keep stack tidy (max 4 concurrent toasts)
-    while (elToastStack.children.length >= 4) {
+    // Keep on-screen stack concise (max 2 concurrent toasts)
+    while (elToastStack.children.length >= 2) {
       elToastStack.removeChild(elToastStack.firstChild);
     }
     elToastStack.appendChild(toast);
 
     const ttl = TOAST_AUTO_HIDE_MS[sev] || 8000;
     setTimeout(dismiss, ttl);
+  }
+
+  function clearPushTray() {
+    try {
+      const target = (swRegistration && swRegistration.active) || (navigator.serviceWorker && navigator.serviceWorker.controller);
+      if (target) {
+        target.postMessage({ type: 'RENOLOGY_CLEAR_PUSH_TRAY' });
+      }
+    } catch (_) {}
   }
 
   function renderUnreadBadge(unread) {
@@ -537,7 +554,7 @@ window.RenologyNotifications = (function () {
     });
 
     if (!filtered.length) {
-      elFeed.innerHTML = '<div class="notif-empty">No notifications matching this filter yet. Power, freeze guard, controller fault, and link health alerts will appear here automatically.</div>';
+      elFeed.innerHTML = '<div class="notif-empty">No recent alerts matching this filter. Only the latest alert per topic from the last 24 hours is shown — older alerts clear automatically.</div>';
       return;
     }
 
@@ -592,6 +609,7 @@ window.RenologyNotifications = (function () {
   }
 
   async function acknowledgeAll() {
+    clearPushTray();
     try {
       const resp = await fetch('/api/notifications/ack', {
         method: 'POST',
@@ -610,7 +628,7 @@ window.RenologyNotifications = (function () {
     if (isAsleep) return;
     const silent = opts && opts.silentToasts;
     try {
-      const resp = await fetch('/api/notifications?limit=50');
+      const resp = await fetch('/api/notifications?limit=10');
       if (!resp.ok) return;
       const data = await resp.json();
       const incoming = data.notifications || [];
@@ -626,10 +644,10 @@ window.RenologyNotifications = (function () {
         incoming.forEach((n) => seenIDs.add(n.id));
         initializedFeed = true;
       } else if (!silent) {
-        // Toast brand-new unread notifications arriving since initial page load.
+        // Toast only the latest unread notification(s) arriving since initial load.
         const fresh = incoming.filter((n) => !seenIDs.has(n.id));
         fresh.forEach((n) => seenIDs.add(n.id));
-        fresh.slice(0, 3).reverse().forEach((n) => {
+        fresh.slice(0, 2).reverse().forEach((n) => {
           if (!n.acknowledged) showToast(n);
         });
       } else {
@@ -647,6 +665,7 @@ window.RenologyNotifications = (function () {
   function openModal() {
     if (!elAlertsModal) return;
     elAlertsModal.style.display = 'flex';
+    clearPushTray();
     initPushSupport();
     fetchNotifications({ silentToasts: true }).then(() => {
       if (alertConfig) populateConfigForm(alertConfig);
@@ -657,6 +676,9 @@ window.RenologyNotifications = (function () {
   function closeModal() {
     if (!elAlertsModal) return;
     elAlertsModal.style.display = 'none';
+    if (notifications.some((n) => !n.acknowledged)) {
+      acknowledgeAll();
+    }
   }
 
   function setAsleep(asleep) {

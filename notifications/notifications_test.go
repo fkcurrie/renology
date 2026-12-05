@@ -649,3 +649,151 @@ func TestLFPVoltageAlertsAndSolarHarvestAnomaly(t *testing.T) {
 		t.Fatalf("expected solar_harvest_restored at 120W PV, got %+v", alerts)
 	}
 }
+
+func TestAlertsDoNotBankUpAcrossDaysAndStateTransitions(t *testing.T) {
+	ctx := context.Background()
+	dir, err := os.MkdirTemp("", "renology_notif_nonbanking_*")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	defer os.RemoveAll(dir)
+
+	st, err := storage.NewStorage(dir)
+	if err != nil {
+		t.Fatalf("NewStorage: %v", err)
+	}
+	defer st.Close()
+
+	sq, err := NewSQLiteStore(st.DB())
+	if err != nil {
+		t.Fatalf("NewSQLiteStore: %v", err)
+	}
+
+	loc, _ := time.LoadLocation("America/Toronto")
+	baseNow := time.Date(2026, 12, 5, 13, 0, 0, 0, loc)
+
+	// 1. Seed a legacy banked-up SQLite backlog spanning 5 days (including date-stamped
+	// solar tags, repeated BLE link flaps, and superseded battery warnings).
+	legacyRows := []Notification{
+		{ID: "old_sunup_d1", Timestamp: baseNow.Add(-96 * time.Hour), Category: CategorySolar, Severity: SeverityInfo, RuleKey: "sunup", Title: "Sunup Dec 1", Tag: "renology-sunup-2026-12-01"},
+		{ID: "old_sundown_d1", Timestamp: baseNow.Add(-87 * time.Hour), Category: CategorySolar, Severity: SeverityInfo, RuleKey: "sundown", Title: "Sundown Dec 1", Tag: "renology-sundown-2026-12-01"},
+		{ID: "old_summary_d4", Timestamp: baseNow.Add(-16 * time.Hour), Category: CategorySolar, Severity: SeverityInfo, RuleKey: "daily_summary", Title: "Daily Summary Dec 4", Tag: "renology-daily-summary-2026-12-04"},
+		{ID: "today_sunup", Timestamp: baseNow.Add(-5 * time.Hour), Category: CategorySolar, Severity: SeverityInfo, RuleKey: "sunup", Title: "Sunup Dec 5", Tag: "renology-sunup-2026-12-05"},
+		{ID: "old_batt_low", Timestamp: baseNow.Add(-10 * time.Hour), Category: CategoryBattery, Severity: SeverityWarning, RuleKey: "battery_low", Title: "Low Battery", Tag: "renology-battery-soc"},
+		{ID: "today_batt_rec", Timestamp: baseNow.Add(-2 * time.Hour), Category: CategoryBattery, Severity: SeverityRecovery, RuleKey: "battery_recovered", Title: "Battery Recovered", Tag: "renology-battery-soc"},
+		// Superseded warning (36h ago) behind an already-expired recovery (30h ago):
+		// neither should resurface after compaction.
+		{ID: "stale_ble_off", Timestamp: baseNow.Add(-36 * time.Hour), Category: CategoryLink, Severity: SeverityCritical, RuleKey: "ble_offline", Title: "BLE Offline", Tag: "renology-ble-link"},
+		{ID: "stale_ble_rec", Timestamp: baseNow.Add(-30 * time.Hour), Category: CategoryLink, Severity: SeverityRecovery, RuleKey: "ble_restored", Title: "BLE Restored", Tag: "renology-ble-link"},
+		// Active unrecovered critical fault from 30h ago stays visible (up to 48h).
+		{ID: "active_fault", Timestamp: baseNow.Add(-30 * time.Hour), Category: CategoryFault, Severity: SeverityCritical, RuleKey: "fault_active", Title: "Controller Fault", Tag: "renology-controller-fault"},
+	}
+	for _, n := range legacyRows {
+		_, execErr := st.DB().ExecContext(ctx,
+			`INSERT INTO notifications (id, timestamp, category, severity, rule_key, title, body, url, tag, acknowledged, push_sent, push_total)
+			 VALUES (?, ?, ?, ?, ?, ?, '', '/', ?, 0, 0, 0)`,
+			n.ID, n.Timestamp.UTC().Format(time.RFC3339Nano), n.Category, n.Severity, n.RuleKey, n.Title, n.Tag,
+		)
+		if execErr != nil {
+			t.Fatalf("seed legacy row %s: %v", n.ID, execErr)
+		}
+	}
+
+	// 2. Booting Engine automatically prunes the legacy backlog down to the 3 active/latest slots.
+	now := baseNow
+	var (
+		mu         sync.Mutex
+		pushedTags []string
+	)
+	eng := NewEngine(ctx, EngineConfig{
+		Store:    sq,
+		NowFunc:  func() time.Time { return now },
+		SyncPush: true,
+		Sender: func(_ context.Context, msg []byte, _ *webpush.Subscription, _ *webpush.Options) (*http.Response, error) {
+			var p PushPayload
+			_ = json.Unmarshal(msg, &p)
+			mu.Lock()
+			pushedTags = append(pushedTags, p.Tag)
+			mu.Unlock()
+			return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader("ok"))}, nil
+		},
+	})
+	_ = sq.SaveSubscription(ctx, PushSubscription{
+		ID:       SubscriptionID("https://fcm.googleapis.com/fcm/send/pixel-9"),
+		Endpoint: "https://fcm.googleapis.com/fcm/send/pixel-9",
+		P256DH:   "k",
+		Auth:     "a",
+	})
+
+	items, err := eng.ListRecentNotifications(ctx, 50)
+	if err != nil {
+		t.Fatalf("ListRecentNotifications: %v", err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("expected legacy backlog compacted to 3 alerts (battery_recovered, sunup, active_fault), got %d: %+v", len(items), items)
+	}
+	if items[0].ID != "today_batt_rec" || items[1].ID != "today_sunup" || items[2].ID != "active_fault" {
+		t.Fatalf("unexpected surviving compacted alerts: %+v", items)
+	}
+
+	// 3. Subsequent sundown & daily_summary replace the single solar slot using
+	// the stable tag "renology-solar-daily" (never date-stamped).
+	sun := storage.GetDorsetSunTimes(baseNow)
+	now = sun.Sunset.In(loc).Add(2 * time.Minute)
+	if alerts := eng.CheckSolarSchedule(ctx); len(alerts) != 1 || alerts[0].Tag != "renology-solar-daily" {
+		t.Fatalf("expected sundown with stable tag renology-solar-daily, got %+v", alerts)
+	}
+
+	now = time.Date(2026, 12, 5, 21, 1, 0, 0, loc)
+	if alerts := eng.CheckSolarSchedule(ctx); len(alerts) != 1 || alerts[0].Tag != "renology-solar-daily" {
+		t.Fatalf("expected daily_summary with stable tag renology-solar-daily, got %+v", alerts)
+	}
+
+	// Repeated test notifications also replace a single stable "renology-test" slot.
+	now = now.Add(time.Minute)
+	if _, _, err := eng.SendTestNotification(ctx, "", true); err != nil {
+		t.Fatalf("SendTestNotification 1: %v", err)
+	}
+	now = now.Add(time.Minute)
+	if _, _, err := eng.SendTestNotification(ctx, "", true); err != nil {
+		t.Fatalf("SendTestNotification 2: %v", err)
+	}
+
+	items, err = eng.ListRecentNotifications(ctx, 50)
+	if err != nil {
+		t.Fatalf("ListRecentNotifications after updates: %v", err)
+	}
+	solarCount, testCount := 0, 0
+	for _, it := range items {
+		switch CanonicalAlertSlot(it.Tag, it.RuleKey) {
+		case "renology-solar-daily":
+			solarCount++
+			if it.RuleKey != "daily_summary" {
+				t.Errorf("expected latest solar slot to be daily_summary, got %s", it.RuleKey)
+			}
+		case "renology-test":
+			testCount++
+		}
+	}
+	if solarCount != 1 || testCount != 1 {
+		t.Fatalf("expected 1 solar slot and 1 test slot (no banking), got solar=%d test=%d items=%+v", solarCount, testCount, items)
+	}
+
+	// 4. Advance clock past 24h (routine) and 48h (active fault) -> idle list returns 0.
+	now = now.Add(25 * time.Hour)
+	items, err = eng.ListRecentNotifications(ctx, 50)
+	if err != nil {
+		t.Fatalf("ListRecentNotifications after expiry: %v", err)
+	}
+	if len(items) != 0 {
+		t.Fatalf("expected all expired alerts pruned after 25h idle, got %d: %+v", len(items), items)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	for _, tag := range pushedTags {
+		if tag != "renology-solar-daily" && tag != "renology-test" {
+			t.Errorf("unexpected non-stable push tag: %q", tag)
+		}
+	}
+}

@@ -100,31 +100,43 @@ func (m *MemoryStore) ListSubscriptions(_ context.Context) ([]PushSubscription, 
 func (m *MemoryStore) SaveNotification(_ context.Context, n Notification) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if n.Timestamp.IsZero() {
+		n.Timestamp = time.Now().UTC()
+	}
+	replaced := false
 	for i := range m.notifications {
 		if m.notifications[i].ID == n.ID {
 			m.notifications[i] = n
-			return nil
+			replaced = true
+			break
 		}
 	}
-	m.notifications = append(m.notifications, n)
-	sort.Slice(m.notifications, func(i, j int) bool {
-		return m.notifications[i].Timestamp.After(m.notifications[j].Timestamp)
-	})
-	if len(m.notifications) > MaxStoredAlerts {
-		m.notifications = m.notifications[:MaxStoredAlerts]
+	if !replaced {
+		m.notifications = append(m.notifications, n)
 	}
+	m.notifications, _ = CompactNotifications(m.notifications, n.Timestamp, n.ID, MaxStoredAlerts)
 	return nil
 }
 
 func (m *MemoryStore) ListNotifications(_ context.Context, limit int) ([]Notification, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	if limit <= 0 || limit > len(m.notifications) {
+	if limit <= 0 || limit > MaxStoredAlerts {
+		limit = MaxStoredAlerts
+	}
+	if limit > len(m.notifications) {
 		limit = len(m.notifications)
 	}
 	out := make([]Notification, limit)
 	copy(out, m.notifications[:limit])
 	return out, nil
+}
+
+func (m *MemoryStore) PruneNotifications(_ context.Context, now time.Time) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.notifications, _ = CompactNotifications(m.notifications, now, "", MaxStoredAlerts)
+	return nil
 }
 
 func (m *MemoryStore) AcknowledgeNotification(_ context.Context, id string) error {
@@ -171,6 +183,12 @@ func (m *MemoryStore) ClaimDailySolarEvent(_ context.Context, date, eventType st
 	}
 	m.solarClaims[key] = true
 	return true, nil
+}
+
+func (m *MemoryStore) HasDailySolarEvent(_ context.Context, date, eventType string) (bool, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.solarClaims[date+":"+eventType], nil
 }
 
 func (m *MemoryStore) GetPanelScan(_ context.Context) (*models.PanelScanReport, error) {
