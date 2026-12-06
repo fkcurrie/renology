@@ -797,3 +797,108 @@ func TestAlertsDoNotBankUpAcrossDaysAndStateTransitions(t *testing.T) {
 		}
 	}
 }
+
+func TestBMSCutoffAlertSuppressionAndWhBoundedRecovery(t *testing.T) {
+	ctx := context.Background()
+	mem := NewMemoryStore()
+	now := time.Date(2026, 12, 6, 6, 0, 0, 0, time.UTC)
+	eng := NewEngine(ctx, EngineConfig{
+		Store:    mem,
+		NowFunc:  func() time.Time { return now },
+		SyncPush: true,
+	})
+	eng.UpdateContext(nil, nil, map[string]interface{}{
+		"status": "online",
+		"measurements": map[string]interface{}{
+			"solar_radiation_wm2": 450.0,
+		},
+	})
+
+	// 1. Active BMS Charge Cutoff at 12.3V body-diode drop -> emits bms_charge_cutoff
+	// warning ONLY (MUST suppress false battery_critical and solar_harvest_anomaly!).
+	heldSOC := 20
+	cutoffTelem := &models.Telemetry{
+		Timestamp:           now,
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Lithium (LFP)",
+		BatterySOC:          59,
+		BatteryLFPSOC:       &heldSOC,
+		BatterySOCSource:    models.SOCSourceBMSCutoffHeld,
+		BMSChargeCutoff:     true,
+		BMSCutoffReason:     "Cold BMS charge cutoff (−0.6V body-diode drop to 12.3V)",
+		RestingAnchorV:      12.9,
+		BatteryVoltage:      12.3,
+		BatteryTemperatureC: 4,
+		PVPower:             0,
+		ChargingStatus:      "Deactivated",
+	}
+	alerts := eng.EvaluateTelemetry(ctx, cutoffTelem)
+	if len(alerts) != 1 || alerts[0].RuleKey != "bms_charge_cutoff" {
+		t.Fatalf("expected strictly 1 bms_charge_cutoff alert (suppressing false battery_critical), got %+v", alerts)
+	}
+
+	// 2. Even 45 min later in 450 W/m² bright sun with 0W PV, BMS cutoff suppresses harvest anomaly.
+	now = now.Add(45 * time.Minute)
+	cutoffDay := *cutoffTelem
+	cutoffDay.Timestamp = now
+	cutoffDay.BatteryVoltage = 14.3
+	cutoffDay.BatterySOC = 100
+	cutoffDay.ChargingStatus = "Boost"
+	if dup := eng.EvaluateTelemetry(ctx, &cutoffDay); len(dup) != 0 {
+		t.Fatalf("expected 0 alerts during ongoing BMS cutoff (no harvest anomaly / false recovery), got %+v", dup)
+	}
+
+	// 3. BMS cutoff clears when charging resumes -> emits bms_cutoff_cleared recovery.
+	now = now.Add(15 * time.Minute)
+	resumedSOC := 22
+	resumed := &models.Telemetry{
+		Timestamp:           now,
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Lithium (LFP)",
+		BatterySOC:          88,
+		BatteryLFPSOC:       &resumedSOC,
+		BatterySOCSource:    models.SOCSourceWhBoundedCharge,
+		BMSChargeCutoff:     false,
+		BatteryVoltage:      13.2,
+		BatteryCurrent:      2.5,
+		PVPower:             35,
+		BatteryTemperatureC: 7,
+		ChargingStatus:      "MPPT",
+	}
+	alerts = eng.EvaluateTelemetry(ctx, resumed)
+	if len(alerts) != 1 || alerts[0].RuleKey != "bms_cutoff_cleared" {
+		t.Fatalf("expected bms_cutoff_cleared recovery, got %+v", alerts)
+	}
+
+	// 4. Low battery warning at 12.8V resting -> daytime 4W trickle to 13.2V with Wh-bounded SOC=17%
+	// MUST NOT flap "battery_recovered"!
+	now = now.Add(15 * time.Minute)
+	lowSOC := 15
+	eng.EvaluateTelemetry(ctx, &models.Telemetry{
+		Timestamp:           now,
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Lithium (LFP)",
+		BatterySOC:          84,
+		BatteryLFPSOC:       &lowSOC,
+		BatterySOCSource:    models.SOCSourceRestingOCV,
+		BatteryVoltage:      12.8,
+		BatteryTemperatureC: 7,
+		ChargingStatus:      "Deactivated",
+	})
+	now = now.Add(15 * time.Minute)
+	trickleSOC := 17
+	if flap := eng.EvaluateTelemetry(ctx, &models.Telemetry{
+		Timestamp:           now,
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Lithium (LFP)",
+		BatterySOC:          100,
+		BatteryLFPSOC:       &trickleSOC,
+		BatterySOCSource:    models.SOCSourceWhBoundedCharge,
+		BatteryVoltage:      13.2,
+		PVPower:             4,
+		BatteryTemperatureC: 8,
+		ChargingStatus:      "MPPT",
+	}); len(flap) != 0 {
+		t.Fatalf("expected 4W daytime trickle (Wh-bounded SOC 17%%) NOT to flap battery_recovered, got %+v", flap)
+	}
+}

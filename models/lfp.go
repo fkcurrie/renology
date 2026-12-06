@@ -61,27 +61,37 @@ func (t *Telemetry) IsLFP() bool {
 	return strings.Contains(bt, "lithium") || strings.Contains(bt, "lfp")
 }
 
-// EffectiveBatterySOC returns the true voltage-based LiFePO4 SOC estimate when
-// the bank is configured as Lithium (LFP) with a valid pack voltage, falling
-// back to the controller-reported BatterySOC otherwise.
+// EffectiveBatterySOC returns the stabilised LiFePO4 SOC estimate when
+// populated by LFPTracker, falling back to the direct voltage curve for
+// standalone Lithium (LFP) snapshots or controller-reported BatterySOC otherwise.
 func (t *Telemetry) EffectiveBatterySOC() (int, bool) {
 	if t == nil {
 		return 0, false
 	}
 	if t.IsLFP() && t.BatteryVoltage > 5.0 {
+		if t.BatteryLFPSOC != nil && t.BatterySOCSource != "" {
+			return *t.BatteryLFPSOC, true
+		}
 		return EstimateLFPSOC(t.BatteryVoltage), true
 	}
 	return t.BatterySOC, false
 }
 
 // PopulateLFPSOC computes and attaches BatteryLFPSOC on the telemetry snapshot
-// when the bank is Lithium (LFP) and has a real voltage reading.
+// when the bank is Lithium (LFP) and has a real voltage reading. Existing
+// tracker-stabilised estimates (BatterySOCSource != "") are preserved verbatim.
 func (t *Telemetry) PopulateLFPSOC() {
 	if t == nil {
+		return
+	}
+	if t.BatteryLFPSOC != nil && t.BatterySOCSource != "" {
 		return
 	}
 	if soc, ok := t.EffectiveBatterySOC(); ok {
 		v := soc
 		t.BatteryLFPSOC = &v
+		if t.BatterySOCSource == "" {
+			t.BatterySOCSource = SOCSourceLiveCurve
+		}
 	}
 }

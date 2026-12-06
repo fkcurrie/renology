@@ -64,6 +64,7 @@ type Server struct {
 	cameraRelay          *camera.Relay
 	eventStore           *camera.EventStore
 	notifier             *notifications.Engine
+	cloudLFPTracker      *models.LFPTracker
 	lastTestPushAt       map[string]time.Time
 	ticketSecret         []byte
 }
@@ -125,12 +126,13 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 
 	s := &Server{
-		config:         cfg,
-		cameraRelay:    relay,
-		eventStore:     eventStore,
-		notifier:       notifier,
-		lastTestPushAt: make(map[string]time.Time),
-		ticketSecret:   secret,
+		config:          cfg,
+		cameraRelay:     relay,
+		eventStore:      eventStore,
+		notifier:        notifier,
+		cloudLFPTracker: models.NewLFPTracker(models.NominalBankWh),
+		lastTestPushAt:  make(map[string]time.Time),
+		ticketSecret:    secret,
 	}
 
 	// On edge hosts (BLE poller / simulator), evaluate telemetry alerts on every local save.
@@ -515,6 +517,12 @@ func (s *Server) handlePushTelemetry(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"invalid json: %s"}`, err), http.StatusBadRequest)
 		return
+	}
+
+	// If an older edge client pushed raw telemetry without tracker metadata,
+	// run the Cloud Run fallback tracker so the dashboard & alerts stay protected.
+	if payload.Telemetry != nil && payload.Telemetry.BatterySOCSource == "" && s.cloudLFPTracker != nil {
+		s.cloudLFPTracker.Observe(payload.Telemetry)
 	}
 
 	s.mu.Lock()

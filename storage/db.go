@@ -9,6 +9,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"sort"
 	"strconv"
 	"time"
 
@@ -268,12 +269,15 @@ ORDER BY day ASC`
 	return result, rows.Err()
 }
 
-// queryTelemetryBuckets returns time-series buckets aggregated by SQLite.
+// queryTelemetryBuckets returns time-series buckets aggregated by SQLite,
+// replaying LFPTracker over the chronological bucket sequence (with a 12h
+// warm-up lookback) so LiFePO4 SOC and BMS cutoff periods match live telemetry.
 func (s *Storage) queryTelemetryBuckets(start, end time.Time, bucketSeconds int) (map[int64]models.HistoryPoint24h, error) {
 	if s.db == nil {
 		return nil, fmt.Errorf("sqlite db not initialized")
 	}
 
+	lookbackStart := start.Add(-12 * time.Hour)
 	query := `
 SELECT
     (strftime('%s', timestamp) / ?) * ? as b_epoch,
@@ -281,29 +285,102 @@ SELECT
     CAST(ROUND(MAX(CASE WHEN battery_w > 0 THEN battery_w ELSE battery_v * battery_a END)) AS INTEGER) as max_batt_w,
     COALESCE(ROUND(MAX(pv_v), 1), 0.0) as max_pv_v,
     CAST(ROUND(AVG(battery_soc)) AS INTEGER) as avg_soc,
-    COALESCE(ROUND(AVG(battery_v), 2), 0.0) as avg_batt_v
+    COALESCE(ROUND(AVG(battery_v), 2), 0.0) as avg_batt_v,
+    COALESCE(AVG(battery_a), 0.0) as avg_batt_a,
+    COALESCE(MIN(battery_temp_c), 20) as min_batt_temp,
+    COALESCE(MAX(power_gen_today_wh), 0) as max_wh_today,
+    COALESCE(MAX(battery_type), '') as b_type,
+    CASE
+        WHEN SUM(CASE WHEN charging_status = 'Boost' THEN 1 ELSE 0 END) * 2 >= COUNT(*) THEN 'Boost'
+        WHEN SUM(CASE WHEN charging_status = 'Floating' THEN 1 ELSE 0 END) > 0 THEN 'Floating'
+        WHEN SUM(CASE WHEN charging_status = 'MPPT' THEN 1 ELSE 0 END) > 0 THEN 'MPPT'
+        ELSE COALESCE(MAX(charging_status), '')
+    END as dom_status
 FROM telemetry
 WHERE timestamp >= ? AND timestamp <= ?
 GROUP BY (strftime('%s', timestamp) / ?)
 ORDER BY b_epoch ASC`
 
-	rows, err := s.db.Query(query, bucketSeconds, bucketSeconds, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), bucketSeconds)
+	rows, err := s.db.Query(query, bucketSeconds, bucketSeconds, lookbackStart.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano), bucketSeconds)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	results := make(map[int64]models.HistoryPoint24h)
+	type rawBucket struct {
+		epoch      int64
+		point      models.HistoryPoint24h
+		battA      float64
+		battTempC  int
+		whToday    int
+		battType   string
+		chargeStat string
+	}
+	var seq []rawBucket
 	for rows.Next() {
-		var epoch int64
-		var p models.HistoryPoint24h
-		if err := rows.Scan(&epoch, &p.SolarPowerW, &p.BatteryPowerW, &p.PVVoltage, &p.BatterySOC, &p.BatteryVoltage); err == nil {
-			p.Timestamp = time.Unix(epoch, 0)
-			results[epoch] = p
+		var rb rawBucket
+		if err := rows.Scan(
+			&rb.epoch,
+			&rb.point.SolarPowerW,
+			&rb.point.BatteryPowerW,
+			&rb.point.PVVoltage,
+			&rb.point.BatterySOC,
+			&rb.point.BatteryVoltage,
+			&rb.battA,
+			&rb.battTempC,
+			&rb.whToday,
+			&rb.battType,
+			&rb.chargeStat,
+		); err == nil {
+			rb.point.Timestamp = time.Unix(rb.epoch, 0)
+			seq = append(seq, rb)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	sort.Slice(seq, func(i, j int) bool { return seq[i].epoch < seq[j].epoch })
+
+	tracker := models.NewLFPTracker(models.NominalBankWh)
+	startEpoch := (start.Unix() / int64(bucketSeconds)) * int64(bucketSeconds)
+	results := make(map[int64]models.HistoryPoint24h, len(seq))
+	for _, rb := range seq {
+		p := rb.point
+		sim := models.Telemetry{
+			Timestamp:              p.Timestamp,
+			BatteryType:            rb.battType,
+			BatterySOC:             p.BatterySOC,
+			BatteryVoltage:         p.BatteryVoltage,
+			BatteryCurrent:         rb.battA,
+			BatteryPower:           float64(p.BatteryPowerW),
+			BatteryTemperatureC:    rb.battTempC,
+			ChargingStatus:         rb.chargeStat,
+			PVVoltage:              p.PVVoltage,
+			PVPower:                p.SolarPowerW,
+			PowerGenerationTodayWh: rb.whToday,
+		}
+		tracker.Observe(&sim)
+		if sim.IsLFP() && sim.BatteryLFPSOC != nil {
+			p.BatterySOC = *sim.BatteryLFPSOC
+			p.BMSChargeCutoff = sim.BMSChargeCutoff
+		}
+		if rb.epoch >= startEpoch {
+			results[rb.epoch] = p
 		}
 	}
 
 	// Enrich with weather station solar irradiance if weather_telemetry exists
+	s.enrichBucketsWithWeather(results, start, end, bucketSeconds)
+
+	return results, nil
+}
+
+// enrichBucketsWithWeather merges EasyWeather pyranometer readings into bucketed series.
+func (s *Storage) enrichBucketsWithWeather(results map[int64]models.HistoryPoint24h, start, end time.Time, bucketSeconds int) {
+	if s.db == nil {
+		return
+	}
 	wQuery := `
 SELECT
     (strftime('%s', timestamp) / ?) * ? as b_epoch,
@@ -334,8 +411,6 @@ GROUP BY (strftime('%s', timestamp) / ?)`
 			}
 		}
 	}
-
-	return results, rows.Err()
 }
 
 // migrateLegacyJSONL reads existing JSONL lines and batch-inserts them into SQLite.
@@ -656,4 +731,3 @@ func formatRecordTime(t time.Time, referenceTime time.Time) string {
 	}
 	return tInLoc.Format("Jan 02, 2006 at 3:04 PM")
 }
-

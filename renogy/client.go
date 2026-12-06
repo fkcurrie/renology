@@ -44,6 +44,7 @@ type Client struct {
 	cachedRatedVolt   int
 	cachedRatedAmp    int
 	cachedBatteryType string
+	cachedProfile     *models.ControllerChargeProfile
 	latestTelem       *models.Telemetry
 	respChan          chan []byte
 	chunkBuffer       []byte
@@ -449,12 +450,24 @@ func (c *Client) pollOnce(ctx context.Context, deviceName, mac string, rssi int)
 			}
 		}
 
-		// Register 57348 (0xE004): Battery Profile (1 word)
-		if resp, err := c.sendModbusQuery(ctx, 57348, 1, 2*time.Second); err == nil {
-			var tmp models.Telemetry
-			if err := ParseBatteryType(resp, &tmp); err == nil && tmp.BatteryType != "" {
-				c.cachedBatteryType = tmp.BatteryType
-				log.Printf("[Renogy] Battery Chemistry Profile: %s", tmp.BatteryType)
+		// Registers 0xE003–0xE012 (57347, 16 words): Read-only charge profile & battery type.
+		if resp, err := c.sendModbusQuery(ctx, 0xE003, 16, 2*time.Second); err == nil {
+			if prof, err := ParseControllerChargeProfile(resp); err == nil && prof != nil {
+				c.cachedProfile = prof
+				c.cachedBatteryType = prof.BatteryType
+				log.Printf("[Renogy] Charge Profile (0xE003–0xE012): %s | Sys=%s (%dV) | Boost=%.1fV (%dm) | Float=%.1fV | BoostRet=%.1fV | UnderV=%.1fV | OverDisch=%.1fV",
+					prof.BatteryType, prof.SystemVoltageSetting, prof.RecognizedVoltageV,
+					prof.BoostV, prof.BoostDurationMin, prof.FloatV, prof.BoostReturnV, prof.UnderVoltageWarnV, prof.OverDischargeV)
+			}
+		}
+		// Fallback to single-word 0xE004 if controller rejected the 16-word profile block.
+		if c.cachedBatteryType == "" {
+			if resp, err := c.sendModbusQuery(ctx, 57348, 1, 2*time.Second); err == nil {
+				var tmp models.Telemetry
+				if err := ParseBatteryType(resp, &tmp); err == nil && tmp.BatteryType != "" {
+					c.cachedBatteryType = tmp.BatteryType
+					log.Printf("[Renogy] Battery Chemistry Profile: %s", tmp.BatteryType)
+				}
 			}
 		}
 	}
@@ -462,6 +475,10 @@ func (c *Client) pollOnce(ctx context.Context, deviceName, mac string, rssi int)
 	telem.RatedVoltageVolts = c.cachedRatedVolt
 	telem.RatedCurrentAmps = c.cachedRatedAmp
 	telem.BatteryType = c.cachedBatteryType
+	if c.cachedProfile != nil {
+		cp := *c.cachedProfile
+		telem.ControllerProfile = &cp
+	}
 
 	// 2. Query Live Controller Telemetry (Register 256, 35 words = 70 bytes data, 75 bytes frame)
 	resp, err := c.sendModbusQuery(ctx, 256, 35, 3*time.Second)

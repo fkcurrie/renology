@@ -239,5 +239,71 @@ func TestBucketingPreservesPeakValuesOverTime(t *testing.T) {
 	}
 }
 
+func TestHistory24hReplaysLFPBMSCutoffConsistently(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "renology_bms_hist_test_*")
+	if err != nil {
+		t.Fatalf("MkdirTemp failed: %v", err)
+	}
+	defer os.RemoveAll(tempDir)
 
+	s, err := NewStorage(tempDir)
+	if err != nil {
+		t.Fatalf("NewStorage failed: %v", err)
+	}
+	defer s.Close()
 
+	base := time.Date(2026, 12, 6, 5, 30, 0, 0, time.Local)
+	// Resting overnight at 12.9V (20% LFP)
+	for i := 0; i < 6; i++ {
+		_ = s.Save(&models.Telemetry{
+			Timestamp:           base.Add(time.Duration(i*5) * time.Minute),
+			MACAddress:          "60:98:66:F9:84:D6",
+			BatteryType:         "Lithium (LFP)",
+			BatterySOC:          87,
+			BatteryVoltage:      12.9,
+			BatteryTemperatureC: 4,
+			ChargingStatus:      "Deactivated",
+		})
+	}
+	// 05:58: -0.6V body-diode drop -> BMS Charge Cutoff
+	_ = s.Save(&models.Telemetry{
+		Timestamp:           base.Add(28 * time.Minute),
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Lithium (LFP)",
+		BatterySOC:          59,
+		BatteryVoltage:      12.3,
+		BatteryTemperatureC: 4,
+		ChargingStatus:      "Deactivated",
+	})
+	// 09:00..11:00: open-circuit Boost 14.3V at 0W -> Rover says 100%, chart MUST hold ~20% + flag BMSChargeCutoff
+	for i := 0; i < 4; i++ {
+		_ = s.Save(&models.Telemetry{
+			Timestamp:           base.Add(3*time.Hour + time.Duration(i*15)*time.Minute),
+			MACAddress:          "60:98:66:F9:84:D6",
+			BatteryType:         "Lithium (LFP)",
+			BatterySOC:          100,
+			BatteryVoltage:      14.3,
+			PVVoltage:           40.0,
+			PVPower:             0,
+			BatteryTemperatureC: 4,
+			ChargingStatus:      "Boost",
+		})
+	}
+
+	hist, err := s.GetHistory(base.Add(5 * time.Hour))
+	if err != nil {
+		t.Fatalf("GetHistory failed: %v", err)
+	}
+	cutoffBuckets := 0
+	for _, p := range hist.Points24h {
+		if p.BMSChargeCutoff {
+			cutoffBuckets++
+			if p.BatterySOC != 20 {
+				t.Errorf("expected cutoff bucket %s SOC held at 20%% (not %d%%)", p.TimeLabel, p.BatterySOC)
+			}
+		}
+	}
+	if cutoffBuckets < 4 {
+		t.Fatalf("expected >=4 BMS cutoff buckets in Points24h, got %d", cutoffBuckets)
+	}
+}

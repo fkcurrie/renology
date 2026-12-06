@@ -203,3 +203,85 @@ func ParseBatteryType(payload []byte, t *models.Telemetry) error {
 	}
 	return nil
 }
+
+// ParseControllerChargeProfile parses read-only Renogy Rover configuration
+// registers 0xE003–0xE012 (16 words = 32 data bytes, 37-byte Modbus RTU frame).
+func ParseControllerChargeProfile(payload []byte) (*models.ControllerChargeProfile, error) {
+	if len(payload) < 5 {
+		return nil, fmt.Errorf("payload too short for charge profile: %d bytes", len(payload))
+	}
+	if payload[1] != 0x03 {
+		return nil, fmt.Errorf("unexpected function code: 0x%02X", payload[1])
+	}
+	byteCount := int(payload[2])
+	if byteCount < 24 { // Need at least 0xE003..0xE00E (12 words)
+		return nil, fmt.Errorf("unexpected charge profile byte count: %d (expected >= 24)", byteCount)
+	}
+	if len(payload) < 3+byteCount+2 {
+		return nil, fmt.Errorf("truncated charge profile frame: expected %d bytes, got %d", 3+byteCount+2, len(payload))
+	}
+
+	word := func(idx int) uint16 {
+		off := 3 + idx*2
+		if off+2 > 3+byteCount {
+			return 0
+		}
+		return binary.BigEndian.Uint16(payload[off : off+2])
+	}
+
+	// 0xE003: high byte = system voltage setting (0xFF=Auto, 12/24/36/48), low byte = recognized voltage.
+	sysSettingByte := payload[3]
+	recognizedV := int(payload[4])
+	sysSetting := "Auto"
+	switch sysSettingByte {
+	case 0xFF, 0:
+		sysSetting = "Auto"
+	default:
+		sysSetting = fmt.Sprintf("%dV", sysSettingByte)
+	}
+	if recognizedV == 0 {
+		recognizedV = 12
+	}
+
+	// Renogy stores 0xE005–0xE00E in 0.1V units (often 12V-referenced on 24V systems).
+	scale := 1.0
+	boostRaw := word(5) // 0xE008
+	if recognizedV >= 24 && boostRaw > 0 && boostRaw < 200 {
+		scale = float64(recognizedV) / 12.0
+	}
+	decV := func(idx int) float64 {
+		raw := word(idx)
+		if raw == 0 {
+			return 0
+		}
+		v := float64(raw) * 0.1 * scale
+		return float64(int(v*10+0.5)) / 10.0
+	}
+
+	bCode := word(1) // 0xE004
+	bType := fmt.Sprintf("Type %d", bCode)
+	if text, ok := models.BatteryTypeText[bCode]; ok {
+		bType = text
+	}
+
+	prof := &models.ControllerChargeProfile{
+		SystemVoltageSetting: sysSetting,
+		RecognizedVoltageV:   recognizedV,
+		BatteryTypeCode:      bCode,
+		BatteryType:          bType,
+		OverVoltageV:         decV(2),  // 0xE005
+		ChargingLimitV:       decV(3),  // 0xE006
+		EqualizeV:            decV(4),  // 0xE007
+		BoostV:               decV(5),  // 0xE008
+		FloatV:               decV(6),  // 0xE009
+		BoostReturnV:         decV(7),  // 0xE00A
+		OverDischargeReturnV: decV(8),  // 0xE00B
+		UnderVoltageWarnV:    decV(9),  // 0xE00C
+		OverDischargeV:       decV(10), // 0xE00D
+		OverDischargeLimitV:  decV(11), // 0xE00E
+	}
+	if byteCount >= 32 {
+		prof.BoostDurationMin = int(word(15)) // 0xE012
+	}
+	return prof, nil
+}

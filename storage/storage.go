@@ -30,6 +30,7 @@ type Storage struct {
 	cachedHistory         *models.HistoryResponse
 	cachedHistoryTime     time.Time
 	cachedLongHistoryTime time.Time
+	lfpTracker            *models.LFPTracker
 	onSave                func(*models.Telemetry)
 }
 
@@ -46,12 +47,17 @@ func NewStorage(dir string) (*Storage, error) {
 		latestPath:   filepath.Join(dir, "latest_status.json"),
 		csvPath:      filepath.Join(dir, "renology_history.csv"),
 		rfSurveyPath: filepath.Join(dir, "rf_survey.csv"),
+		lfpTracker:   models.NewLFPTracker(models.NominalBankWh),
 	}
 
 	// Initialize SQLite engine with WAL mode and tables
 	if err := s.initDB(); err != nil {
 		return nil, fmt.Errorf("failed to initialize sqlite database: %w", err)
 	}
+
+	// Warm up the stateful LiFePO4 tracker from the last 36h of SQLite history so
+	// restarts preserve the pre-cutoff resting anchor and BMS cutoff state immediately.
+	s.seedLFPTracker()
 
 	// Check if CSV already has header
 	if fi, err := os.Stat(s.csvPath); err == nil && fi.Size() > 0 {
@@ -62,6 +68,28 @@ func NewStorage(dir string) (*Storage, error) {
 	}
 
 	return s, nil
+}
+
+// seedLFPTracker replays up to 36 hours of recent SQLite telemetry so restarts
+// immediately recover the resting voltage anchor and any active BMS cutoff.
+func (s *Storage) seedLFPTracker() {
+	if s.db == nil || s.lfpTracker == nil {
+		return
+	}
+	now := time.Now()
+	records, err := s.queryTelemetryRange(now.Add(-36*time.Hour), now.Add(time.Minute))
+	if err != nil || len(records) == 0 {
+		return
+	}
+	for i := range records {
+		s.lfpTracker.Observe(&records[i])
+	}
+	last := records[len(records)-1]
+	s.cachedLatest = &last
+	if last.BMSChargeCutoff {
+		log.Printf("[Storage] Reconstructed active BMS Charge Cutoff from 36h history (held ~%d%% from %.1fV rest; live %.1fV)",
+			*last.BatteryLFPSOC, last.RestingAnchorV, last.BatteryVoltage)
+	}
 }
 
 // Close gracefully closes the SQLite database connection and checkpoints WAL.
@@ -82,6 +110,12 @@ func (s *Storage) Save(t *models.Telemetry) error {
 	}
 
 	s.mu.Lock()
+
+	// Run stateful resting-anchored / BMS-cutoff-aware LFP SOC tracking before
+	// updating caches, latest_status.json, and alert callbacks.
+	if s.lfpTracker != nil && t.BatterySOCSource == "" {
+		s.lfpTracker.Observe(t)
+	}
 
 	// Update fast in-memory latest telemetry snapshot
 	s.cachedLatest = t

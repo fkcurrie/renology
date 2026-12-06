@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"renology/models"
 	"renology/modbus"
+	"renology/models"
 )
 
 func TestParseDeviceInfo(t *testing.T) {
@@ -57,6 +57,50 @@ func TestParseBatteryType(t *testing.T) {
 	}
 	if telem.BatteryType != "Lithium (LFP)" {
 		t.Errorf("Expected 'Lithium (LFP)', got '%s'", telem.BatteryType)
+	}
+}
+
+func TestParseControllerChargeProfile(t *testing.T) {
+	// 16 words (0xE003..0xE012) for a 12V Auto Renogy Rover 20A set to Lithium (LFP).
+	words := []uint16{
+		0xFF0C, // 0xE003: Auto (0xFF), Recognized 12V (0x0C)
+		4,      // 0xE004: Lithium (LFP)
+		160,    // 0xE005: Over-voltage 16.0V
+		155,    // 0xE006: Charging limit 15.5V
+		144,    // 0xE007: Equalize 14.4V
+		144,    // 0xE008: Boost 14.4V
+		138,    // 0xE009: Float 13.8V
+		132,    // 0xE00A: Boost return 13.2V
+		126,    // 0xE00B: Over-discharge return 12.6V
+		120,    // 0xE00C: Under-voltage warning 12.0V
+		111,    // 0xE00D: Over-discharge 11.1V
+		106,    // 0xE00E: Over-discharge limit 10.6V
+		0x640A, // 0xE00F: EOC/EOD SOC
+		5,      // 0xE010: Over-discharge delay (5s)
+		0,      // 0xE011: Equalize time (0m)
+		120,    // 0xE012: Boost duration (120m)
+	}
+	payload := make([]byte, 3+len(words)*2+2)
+	payload[0] = 0xFF
+	payload[1] = 0x03
+	payload[2] = byte(len(words) * 2)
+	for i, w := range words {
+		payload[3+i*2] = byte(w >> 8)
+		payload[4+i*2] = byte(w & 0xFF)
+	}
+
+	prof, err := ParseControllerChargeProfile(payload)
+	if err != nil {
+		t.Fatalf("ParseControllerChargeProfile failed: %v", err)
+	}
+	if prof.SystemVoltageSetting != "Auto" || prof.RecognizedVoltageV != 12 {
+		t.Errorf("Unexpected system voltage: %+v", prof)
+	}
+	if prof.BatteryType != "Lithium (LFP)" || prof.BatteryTypeCode != 4 {
+		t.Errorf("Unexpected battery type: %+v", prof)
+	}
+	if prof.BoostV != 14.4 || prof.FloatV != 13.8 || prof.OverDischargeV != 11.1 || prof.BoostDurationMin != 120 {
+		t.Errorf("Unexpected charge setpoints: %+v", prof)
 	}
 }
 

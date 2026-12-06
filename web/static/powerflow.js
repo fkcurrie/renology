@@ -43,7 +43,13 @@
     const battA = num(t.battery_current_a, 0);
     const battW = num(t.battery_power_w, 0);
     const roverSoc = Math.round(num(t.battery_soc_percent, 0));
-    const lfpSoc = t.battery_lfp_soc_percent != null ? Math.round(num(t.battery_lfp_soc_percent, roverSoc)) : roverSoc;
+    const hasLfp = t.battery_lfp_soc_percent != null;
+    const lfpSoc = hasLfp ? Math.round(num(t.battery_lfp_soc_percent, roverSoc)) : roverSoc;
+    const socSource = String(t.battery_soc_source || '');
+    const bmsCutoff = Boolean(t.bms_charge_cutoff);
+    const bmsReason = String(t.bms_cutoff_reason || '');
+    const anchorV = num(t.resting_anchor_v, 0);
+    const profile = t.controller_profile || null;
     const battTemp = t.battery_temp_c != null ? num(t.battery_temp_c, 0) : null;
     const ctrlTemp = t.controller_temp_c != null ? num(t.controller_temp_c, 0) : null;
     const hasTemp = battTemp !== null && (battTemp !== 0 || (ctrlTemp !== null && ctrlTemp !== 0) || Boolean(t.mac_address));
@@ -59,11 +65,11 @@
 
     const effectiveChargeW = battW > 0.5 ? Math.round(battW) : pvW;
     const effectiveChargeA = battA > 0.01 ? battA : (battV > 5 ? pvW / battV : 0);
-    const isLowLfpReserve = battV > 5 && battV <= 12.5;
+    const isLowLfpReserve = !bmsCutoff && battV > 5 && (battV <= 12.5 || (hasLfp && lfpSoc <= 15));
     const isFreezeLockout = hasTemp && battV > 5 && battTemp <= 0;
-    const isHarvestAnomaly = solarRad !== null && solarRad >= 200 && battV > 5 && battV < 13.4 && pvW < 20;
-    const isTankFull = lfpSoc >= 95 || battV >= 13.4;
-    const isMovingPower = pvW >= 1 || battA >= 0.08 || battW >= 1;
+    const isHarvestAnomaly = !bmsCutoff && solarRad !== null && solarRad >= 200 && battV > 5 && battV < 13.4 && pvW < 20;
+    const isTankFull = !bmsCutoff && (lfpSoc >= 95 || (battV >= 13.4 && socSource !== 'wh_bounded_charge' && !hasLfp));
+    const isMovingPower = !bmsCutoff && (pvW >= 1 || battA >= 0.08 || battW >= 1);
 
     // Default neutral state
     let mode = 'daylight_idle';
@@ -99,6 +105,17 @@
       battConduit = { state: 'fault', tone: 'fault', durSec: 0, label: 'Check Rover' };
       solarTone = 'warning';
       mpptTone = 'fault';
+    } else if (bmsCutoff) {
+      mode = 'bms_cutoff';
+      severity = 'freeze';
+      verdict = `❄️ BMS CHARGE CUTOFF — CHARGING BLOCKED (~${lfpSoc}% HELD)`;
+      pvConduit = pvV >= 15
+        ? { state: 'curtailed', tone: 'freeze', durSec: 0, label: `${pvV.toFixed(1)}V · Blocked` }
+        : { state: 'idle', tone: 'night', durSec: 0, label: 'Asleep · 0W' };
+      battConduit = { state: 'blocked', tone: 'freeze', durSec: 0, label: '❄️ BMS Cutoff · 0.0A' };
+      solarTone = pvV >= 15 ? 'standby' : 'night';
+      mpptTone = 'freeze';
+      battTone = 'freeze';
     } else if (isFreezeLockout) {
       mode = 'freeze_lockout';
       severity = 'freeze';
@@ -233,13 +250,15 @@
       ? `${pvV.toFixed(1)}V · ${pvA.toFixed(1)}A · ${Math.round(solarRad)} W/m²`
       : `${pvV.toFixed(1)}V · ${pvA.toFixed(1)}A`;
 
-    const battStateTag = isFreezeLockout
-      ? 'FREEZE LOCK'
-      : (isLowLfpReserve
-        ? 'LOW LFP'
-        : (battConduit.state === 'flowing'
-          ? 'CHARGING'
-          : (isTankFull ? 'FULL' : 'STORAGE')));
+    const battStateTag = bmsCutoff
+      ? 'BMS CUTOFF'
+      : (isFreezeLockout
+        ? 'FREEZE LOCK'
+        : (isLowLfpReserve
+          ? 'LOW LFP'
+          : (battConduit.state === 'flowing'
+            ? 'CHARGING'
+            : (isTankFull ? 'FULL' : 'STORAGE'))));
 
     const battSub = `${battV.toFixed(2)}V · ${hasTemp ? `${battTemp}°C · ` : ''}${battStateTag}`;
     const invPrimary = loadW > 0 ? `${loadW} W DC` : '1000W Ready';
@@ -247,34 +266,44 @@
       ? `DC Port On · ~${fmtStarlinkHours(lfpSoc)} Starlink`
       : `~8W Tare · ${fmtStarlinkHours(lfpSoc)} Starlink`;
 
+    const profileSummary = profile
+      ? ` Verified Rover profile: ${profile.battery_type || 'LFP'} (${profile.system_voltage_setting || 'Auto'} / ${profile.recognized_voltage_v || 12}V), Boost ${num(profile.boost_v, 14.4).toFixed(1)}V${profile.boost_duration_min ? ` (${profile.boost_duration_min}m)` : ''}, Float ${num(profile.float_v, 13.8).toFixed(1)}V, Over-Discharge ${num(profile.over_discharge_v, 11.1).toFixed(1)}V.`
+      : '';
+
     // Plain-English interactive inspector details per component
     const faultDetail = faultDescs.length ? faultDescs.join(', ') : `Code 0x${faultCode.toString(16).toUpperCase()}`;
     const details = {
       solar: !online
         ? 'Bluetooth telemetry from the solar shed is currently stale; showing the last received panel metrics.'
-        : isHarvestAnomaly
-          ? `Weather station measures ${Math.round(solarRad)} W/m² of sunlight, yet the 400W 2S2P array is only outputting ${pvW}W (${pvV.toFixed(1)}V). Check panels for snow, wet leaves, or tree shading.`
-          : mode === 'full_curtailed'
-            ? `Your 400W 2S2P array has ${pvV.toFixed(1)}V of open-circuit sunshine ready, but the battery is full (${lfpSoc}%), so the MPPT controller is holding current near 0A on standby.`
-            : isMovingPower
-              ? `Your 4x 100W (2S2P) array is generating ${pvW}W (${pvV.toFixed(1)}V at ${pvA.toFixed(2)}A)${solarRad !== null ? ` under ${Math.round(solarRad)} W/m² of sunlight` : ''} and feeding it into the Rover MPPT.`
-              : `Panels are currently producing 0W (${pvV.toFixed(1)}V)${solarRad !== null ? ` with ${Math.round(solarRad)} W/m² measured outdoors` : ''}.`,
+        : bmsCutoff
+          ? `Panels are at ${pvV.toFixed(1)}V (0W) because the battery's internal BMS has opened its Charge MOSFET in cold temperatures, refusing charging current.`
+          : isHarvestAnomaly
+            ? `Weather station measures ${Math.round(solarRad)} W/m² of sunlight, yet the 400W 2S2P array is only outputting ${pvW}W (${pvV.toFixed(1)}V). Check panels for snow, wet leaves, or tree shading.`
+            : mode === 'full_curtailed'
+              ? `Your 400W 2S2P array has ${pvV.toFixed(1)}V of open-circuit sunshine ready, but the battery is full (${lfpSoc}%), so the MPPT controller is holding current near 0A on standby.`
+              : isMovingPower
+                ? `Your 4x 100W (2S2P) array is generating ${pvW}W (${pvV.toFixed(1)}V at ${pvA.toFixed(2)}A)${solarRad !== null ? ` under ${Math.round(solarRad)} W/m² of sunlight` : ''} and feeding it into the Rover MPPT.`
+                : `Panels are currently producing 0W (${pvV.toFixed(1)}V)${solarRad !== null ? ` with ${Math.round(solarRad)} W/m² measured outdoors` : ''}.`,
 
       mppt: faultCode !== 0
-        ? `Renogy Rover MPPT reports an active hardware fault: ${faultDetail}. Charging is paused until cleared.`
-        : isFreezeLockout
-          ? `Battery temperature is ${battTemp}°C (≤ 0°C). LiFePO4 cells should not be charged below freezing to prevent lithium plating.`
-          : isMovingPower
-            ? `Renogy Rover (${chargeStatus}) is stepping ${pvV.toFixed(1)}V solar DC down to ${battV.toFixed(2)}V and pushing +${effectiveChargeA.toFixed(2)}A (+${effectiveChargeW}W) into the battery bank${hasTemp ? ` (controller ${ctrlTemp}°C)` : ''}.`
-            : `Renogy Rover (${chargeStatus}) is currently resting with 0A flowing into the battery${hasTemp ? ` (controller ${ctrlTemp}°C)` : ''}.`,
+        ? `Renogy Rover MPPT reports an active hardware fault: ${faultDetail}. Charging is paused until cleared.${profileSummary}`
+        : bmsCutoff
+          ? `Renogy Rover (${chargeStatus}) is blocked from pushing current because the LiFePO4 BMS opened its Charge MOSFET (live terminal ${battV.toFixed(2)}V · 0.00A).${profileSummary}`
+          : isFreezeLockout
+            ? `Battery temperature is ${battTemp}°C (≤ 0°C). LiFePO4 cells should not be charged below freezing to prevent lithium plating.${profileSummary}`
+            : isMovingPower
+              ? `Renogy Rover (${chargeStatus}) is stepping ${pvV.toFixed(1)}V solar DC down to ${battV.toFixed(2)}V and pushing +${effectiveChargeA.toFixed(2)}A (+${effectiveChargeW}W) into the battery bank${hasTemp ? ` (controller ${ctrlTemp}°C)` : ''}.${profileSummary}`
+              : `Renogy Rover (${chargeStatus}) is currently resting with 0A flowing into the battery${hasTemp ? ` (controller ${ctrlTemp}°C)` : ''}.${profileSummary}`,
 
-      battery: isFreezeLockout
-        ? `100Ah LiFePO4 bank is at ${lfpSoc}% (${battV.toFixed(2)}V) and ${battTemp}°C — freeze guard active.`
-        : isLowLfpReserve
-          ? `100Ah LiFePO4 bank is at ${battV.toFixed(2)}V (~${lfpSoc}% calibrated LFP curve; Rover estimates ${roverSoc}%). Near the lower voltage knee — conserve load until ≥ 13.2V.`
-          : battConduit.state === 'flowing'
-            ? `100Ah LiFePO4 bank (${lfpSoc}% · ${battV.toFixed(2)}V) is actively receiving +${effectiveChargeA.toFixed(2)}A (+${effectiveChargeW}W) of charge${hasTemp ? ` at ${battTemp}°C` : ''}.`
-            : `100Ah LiFePO4 bank holds ~${Math.round((lfpSoc / 100) * 1280).toLocaleString()} Wh (${lfpSoc}% · ${battV.toFixed(2)}V${hasTemp ? ` · ${battTemp}°C` : ''}). No charging current is entering right now.`,
+      battery: bmsCutoff
+        ? `${bmsReason || 'Internal LiFePO4 BMS Charge-FET Cutoff active'}. Holding estimated reserve at ~${lfpSoc}%${anchorV > 5 ? ` (from ${anchorV.toFixed(1)}V pre-cutoff rest)` : ''}; live terminal reads ${battV.toFixed(2)}V (Rover raw ${roverSoc}%).`
+        : isFreezeLockout
+          ? `100Ah LiFePO4 bank is at ~${lfpSoc}% (${battV.toFixed(2)}V) and ${battTemp}°C — freeze guard active.`
+          : isLowLfpReserve
+            ? `100Ah LiFePO4 bank is at ${battV.toFixed(2)}V (~${lfpSoc}% calibrated LFP estimate; Rover raw ${roverSoc}%). Near the lower voltage knee — conserve load until ≥ 13.2V.`
+            : battConduit.state === 'flowing'
+              ? `100Ah LiFePO4 bank (~${lfpSoc}% est. · ${battV.toFixed(2)}V · Rover raw ${roverSoc}%) is actively receiving +${effectiveChargeA.toFixed(2)}A (+${effectiveChargeW}W) of charge${hasTemp ? ` at ${battTemp}°C` : ''}.`
+              : `100Ah LiFePO4 bank holds ~${Math.round((lfpSoc / 100) * 1280).toLocaleString()} Wh (~${lfpSoc}% est. · ${battV.toFixed(2)}V${hasTemp ? ` · ${battTemp}°C` : ''} · Rover raw ${roverSoc}%). No charging current is entering right now.`,
 
       inverter: loadW > 0
         ? `Rover DC load output is active at ${loadW}W (${loadA.toFixed(2)}A). Voltworks 1000W pure sine wave inverter is connected directly to the 12V LiFePO4 bank.`
@@ -289,8 +318,8 @@
       lfpSoc,
       nodes: {
         solar: { tone: solarTone, primary: `${pvW} W`, sub: solarSub },
-        mppt: { tone: mpptTone, primary: faultCode !== 0 ? 'FAULT' : chargeStatus, sub: mpptSub },
-        battery: { tone: battTone, primary: `${lfpSoc}%`, sub: battSub, fillPct: Math.max(0, Math.min(100, lfpSoc)) },
+        mppt: { tone: mpptTone, primary: faultCode !== 0 ? 'FAULT' : (bmsCutoff ? 'BMS Cutoff' : chargeStatus), sub: mpptSub },
+        battery: { tone: battTone, primary: hasLfp ? `~${lfpSoc}%` : `${lfpSoc}%`, sub: battSub, fillPct: Math.max(0, Math.min(100, lfpSoc)) },
         inverter: { tone: invTone, primary: invPrimary, sub: invSub }
       },
       conduits: {

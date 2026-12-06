@@ -1042,6 +1042,41 @@
       }
     }
 
+    // BMS Charge-FET Cutoff Shading Bands (icy cyan tint when cold BMS blocked charging)
+    if (coords.length > 1) {
+      let spanStart = -1;
+      const drawCutoffSpan = (sIdx, eIdx) => {
+        const halfStep = plotW / Math.max(1, (coords.length - 1) * 2);
+        const xL = Math.max(padLeft, coords[sIdx].x - halfStep);
+        const xR = Math.min(w - padRight, coords[eIdx].x + halfStep);
+        if (xR <= xL) return;
+        ctx24h.save();
+        ctx24h.fillStyle = 'rgba(56, 189, 248, 0.11)';
+        ctx24h.fillRect(xL, padTop, xR - xL, plotH);
+        ctx24h.fillStyle = 'rgba(56, 189, 248, 0.72)';
+        ctx24h.fillRect(xL, padTop, xR - xL, 2.5);
+        if (xR - xL >= 105) {
+          ctx24h.font = 'bold 9.5px var(--font-mono)';
+          ctx24h.fillStyle = '#7dd3fc';
+          ctx24h.textAlign = 'center';
+          ctx24h.fillText('❄️ BMS CUTOFF', (xL + xR) / 2, padTop + plotH - 22);
+        }
+        ctx24h.restore();
+      };
+      for (let i = 0; i < coords.length; i++) {
+        const active = Boolean(coords[i].p && coords[i].p.bms_charge_cutoff);
+        if (active && spanStart === -1) {
+          spanStart = i;
+        } else if (!active && spanStart !== -1) {
+          drawCutoffSpan(spanStart, i - 1);
+          spanStart = -1;
+        }
+      }
+      if (spanStart !== -1) {
+        drawCutoffSpan(spanStart, coords.length - 1);
+      }
+    }
+
     // 3. Layer A: Battery SOC Overlay (Subtle dotted line, 0-100%)
     ctx24h.beginPath();
     ctx24h.setLineDash([3, 4]);
@@ -1625,7 +1660,9 @@
       }
     }
     if (!badge) {
-      if (p.pv_voltage_v >= 20.0 && solW === 0 && soc >= 98) {
+      if (p.bms_charge_cutoff) {
+        badge = `<div style="margin-top: 4px; padding: 2px 6px; background: rgba(56, 189, 248, 0.22); border: 1px solid rgba(56, 189, 248, 0.7); border-radius: 4px; font-size: 10px; color: #bae6fd;">❄️ BMS Charge Cutoff — SOC held (~${soc}% est.), live terminal ${battV}V</div>`;
+      } else if (p.pv_voltage_v >= 20.0 && solW === 0 && soc >= 98) {
         badge = '<div style="margin-top: 4px; padding: 2px 6px; background: rgba(245, 158, 11, 0.2); border: 1px solid rgba(245, 158, 11, 0.6); border-radius: 4px; font-size: 10px; color: #fef08a;">☀️ Sun Active • Solar Curtailed (Battery Full)</div>';
       } else if (p.pv_voltage_v >= 20.0 && solW > 0) {
         badge = '<div style="margin-top: 4px; padding: 2px 6px; background: rgba(16, 185, 129, 0.2); border: 1px solid rgba(16, 185, 129, 0.6); border-radius: 4px; font-size: 10px; color: #6ee7b7;">⚡ Active Solar Charging</div>';
@@ -1641,7 +1678,7 @@
       if (solW > 0 && p.sun_potential_w > 0) {
         const captureRatio = Math.min(100, Math.round((solW / p.sun_potential_w) * 100));
         weatherExtra += `<div style="color: #34d399; font-size: 10px;">⚡ Capture Ratio: <strong>${captureRatio}% of Available Sun</strong></div>`;
-      } else if (solW === 0 && soc >= 98) {
+      } else if (solW === 0 && soc >= 98 && !p.bms_charge_cutoff) {
         weatherExtra += `<div style="color: #fbbf24; font-size: 10px;">☀️ Curtailed: <strong>${p.sun_potential_w}W Available (Bank Full)</strong></div>`;
       }
     }
@@ -1652,7 +1689,7 @@
       <div style="color: #f59e0b; font-weight: 600;">⚡ Solar Power: <strong>${solW} W</strong></div>
       ${weatherExtra}
       <div style="color: #10b981; font-weight: 600;">🔋 Battery Power: <strong>${battW} W</strong></div>
-      <div style="color: #cbd5e1; font-size: 10px;">🟢 Battery SOC: <strong>${soc}%</strong> (${battV}V)</div>
+      <div style="color: #cbd5e1; font-size: 10px;">🟢 Battery SOC: <strong>~${soc}%</strong> (${battV}V)</div>
       ${badge}
     `;
 
@@ -2799,11 +2836,13 @@
             elWeatherArrayOpticalW.textContent = `~${arrayOptW}W Input (400W Array)`;
           }
           if (lastTelemetry) {
+            const effSoc = (lastTelemetry.battery_lfp_soc_percent != null) ? lastTelemetry.battery_lfp_soc_percent : lastTelemetry.battery_soc_percent;
             updateSolarPotentialAndCurtailment(
               lastTelemetry.pv_voltage_v,
               lastTelemetry.pv_power_w,
-              lastTelemetry.battery_soc_percent,
-              lastTelemetry.max_charging_power_today_w
+              effSoc,
+              lastTelemetry.max_charging_power_today_w,
+              Boolean(lastTelemetry.bms_charge_cutoff)
             );
           }
         }
@@ -2860,11 +2899,13 @@
           });
         }
         if (lastTelemetry) {
+          const effSoc = (lastTelemetry.battery_lfp_soc_percent != null) ? lastTelemetry.battery_lfp_soc_percent : lastTelemetry.battery_soc_percent;
           updateSolarPotentialAndCurtailment(
             lastTelemetry.pv_voltage_v,
             lastTelemetry.pv_power_w,
-            lastTelemetry.battery_soc_percent,
-            lastTelemetry.max_charging_power_today_w
+            effSoc,
+            lastTelemetry.max_charging_power_today_w,
+            Boolean(lastTelemetry.bms_charge_cutoff)
           );
           updateHumanNarrative(lastTelemetry);
         }
@@ -2898,11 +2939,13 @@
           if (elDorsetSolarNoon) elDorsetSolarNoon.textContent = `Noon: ${ephem.solar_noon_time || '13:05'} EDT`;
         }
         if (lastTelemetry) {
+          const effSoc = (lastTelemetry.battery_lfp_soc_percent != null) ? lastTelemetry.battery_lfp_soc_percent : lastTelemetry.battery_soc_percent;
           updateSolarPotentialAndCurtailment(
             lastTelemetry.pv_voltage_v,
             lastTelemetry.pv_power_w,
-            lastTelemetry.battery_soc_percent,
-            lastTelemetry.max_charging_power_today_w
+            effSoc,
+            lastTelemetry.max_charging_power_today_w,
+            Boolean(lastTelemetry.bms_charge_cutoff)
           );
           updateHumanNarrative(lastTelemetry);
         }
@@ -2915,12 +2958,13 @@
   // =========================================================================
   // SOLAR POTENTIAL & CURTAILMENT ANALYTICS
   // =========================================================================
-  function updateSolarPotentialAndCurtailment(pvVolts, pvWatts, battSoc, maxChargingToday) {
+  function updateSolarPotentialAndCurtailment(pvVolts, pvWatts, battSoc, maxChargingToday, bmsCutoff) {
     if (!elCurtailmentBadge || !elActualHarvestVal || !elCurtailmentTag || !elCurtailmentBarFill || !elSunPotentialVal) return;
 
     pvVolts = Number(pvVolts) || 0;
     pvWatts = Number(pvWatts) || 0;
     battSoc = Number(battSoc) || 0;
+    bmsCutoff = Boolean(bmsCutoff);
 
     // 4x 100W panels in 2S2P = 400W nominal capacity
     const arrayCapacityW = 400;
@@ -2949,7 +2993,16 @@
     elActualHarvestVal.textContent = `${pvWatts} W`;
 
     // Determine Curtailment State
-    if (pvVolts >= 16 && battSoc >= 95 && pvWatts < 60) {
+    if (bmsCutoff) {
+      elCurtailmentBadge.textContent = '❄️ BMS Charge Cutoff';
+      elCurtailmentBadge.className = 'badge curtailment-badge night';
+      elCurtailmentTag.textContent = pvVolts >= 16
+        ? 'BMS COLD CUTOFF • CHARGING BLOCKED'
+        : 'BMS COLD CUTOFF • DISCHARGE OK';
+      elCurtailmentTag.style.color = '#7dd3fc';
+      elCurtailmentBarFill.style.width = '0%';
+      elCurtailmentBarFill.style.background = '#38bdf8';
+    } else if (pvVolts >= 16 && battSoc >= 95 && pvWatts < 60) {
       // Battery is full (>95%) with active PV voltage, but controller is throttled
       const throttledPct = Math.min(100, Math.max(50, Math.round((1 - (pvWatts / Math.max(1, effectivePot))) * 100)));
 
@@ -3025,16 +3078,26 @@
     }
 
     // Determine narrative state
+    const bmsCutoff = Boolean(t.bms_charge_cutoff);
     if (fault !== 0) {
       elHumanStoryBanner.className = 'human-story-banner alert';
       if (elStoryIcon) elStoryIcon.textContent = '⚠️';
       if (elStoryHeadline) elStoryHeadline.textContent = `SYSTEM ALERT • CODE 0x${fault.toString(16).toUpperCase()}`;
       if (elStoryDesc) elStoryDesc.textContent = 'Hardware fault detected on the solar charge controller. Check connection wiring.';
+    } else if (bmsCutoff) {
+      elHumanStoryBanner.className = 'human-story-banner';
+      if (elStoryIcon) elStoryIcon.textContent = '❄️';
+      const voltMode = battV >= 14.0 ? `${battV.toFixed(1)}V OPEN-CIRCUIT BOOST` : `${battV.toFixed(1)}V BODY-DIODE DROP`;
+      if (elStoryHeadline) elStoryHeadline.textContent = `BMS COLD CHARGE CUTOFF • ~${battSoc}% HELD (${voltMode})`;
+      if (elStoryDesc) {
+        const reason = t.bms_cutoff_reason || 'Internal LiFePO4 BMS opened its Charge MOSFET in cold temperatures';
+        elStoryDesc.textContent = `${reason}. Charging resumes automatically once cells warm above freezing${envSnippet}.`;
+      }
     } else if (battV > 5 && battV <= 12.5) {
       // Critical LiFePO4 voltage reserve warning (overrides Rover's inflated lead-acid %)
       elHumanStoryBanner.className = 'human-story-banner alert';
       if (elStoryIcon) elStoryIcon.textContent = '🪫';
-      if (elStoryHeadline) elStoryHeadline.textContent = `LOW LFP RESERVE • ${battV.toFixed(2)}V (~${battSoc}% TRUE)`;
+      if (elStoryHeadline) elStoryHeadline.textContent = `LOW LFP RESERVE • ${battV.toFixed(2)}V (~${battSoc}% EST.)`;
       if (elStoryDesc) elStoryDesc.textContent = `LiFePO4 pack is near the bottom voltage knee (${battV.toFixed(2)}V · Rover ${roverSoc}% · PV ${pvWatts}W)${envSnippet}. Non-essential loads paused until ≥13.2V.`;
     } else if (battSoc >= 95 && pvVolts >= 16 && pvWatts < 60) {
       // Tank full in daylight - charging curtailed / standby
@@ -3121,16 +3184,29 @@
         elSystemRating.textContent = `${t.rated_current_a}A • ${t.rated_voltage_v}V System`;
       }
 
-      // Update Battery Dial & Metrics (prefer voltage-calibrated 4S LiFePO4 SOC when present)
+      // Update Battery Dial & Metrics (prefer stabilised resting-anchored / BMS-aware LFP SOC)
       const hasLfpSoc = t.battery_lfp_soc_percent != null;
       const roverSoc = t.battery_soc_percent || 0;
+      const bmsCutoff = Boolean(t.bms_charge_cutoff);
+      const socSource = t.battery_soc_source || '';
       targetSOC = hasLfpSoc ? Number(t.battery_lfp_soc_percent) : roverSoc;
-      if (elGaugeSoc) elGaugeSoc.innerHTML = `${targetSOC}<span class="unit">%</span>`;
+      if (elGaugeSoc) {
+        elGaugeSoc.innerHTML = hasLfpSoc
+          ? `<span class="unit">~</span>${targetSOC}<span class="unit">%</span>`
+          : `${targetSOC}<span class="unit">%</span>`;
+      }
 
       // 100Ah @ 12.8V Nominal LiFePO4 Battery = 1,280 Wh Total Capacity
       const usableWh = Math.round((targetSOC / 100.0) * 1280);
       if (elGaugeCapacitySub) {
-        if (hasLfpSoc) {
+        if (bmsCutoff) {
+          const anchorTxt = t.resting_anchor_v ? `${Number(t.resting_anchor_v).toFixed(1)}V rest` : 'pre-cutoff';
+          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · Held (${anchorTxt} · Rover ${roverSoc}%)`;
+        } else if (hasLfpSoc && socSource === 'wh_bounded_charge') {
+          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · Wh-Bounded (Rover ${roverSoc}%)`;
+        } else if (hasLfpSoc && socSource === 'resting_ocv') {
+          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · Resting OCV (Rover ${roverSoc}%)`;
+        } else if (hasLfpSoc) {
           elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · LFP Curve (Rover ${roverSoc}%)`;
         } else {
           elGaugeCapacitySub.textContent = `${usableWh.toLocaleString()} Wh Stored (100Ah)`;
@@ -3139,29 +3215,44 @@
 
       if (elGaugeSub) {
         const bv = Number(t.battery_voltage_v) || 0;
-        if (bv > 5 && bv <= 12.4) {
+        if (bmsCutoff) {
+          elGaugeSub.textContent = '❄️ BMS CHARGE CUTOFF';
+          elGaugeSub.style.color = '#38bdf8';
+        } else if (bv > 5 && bv <= 12.4) {
           elGaugeSub.textContent = 'CRITICAL LFP RESERVE';
           elGaugeSub.style.color = '#ef4444';
         } else if (targetSOC >= 98) {
           elGaugeSub.textContent = 'FULLY CHARGED';
           elGaugeSub.style.color = '#10b981';
-        } else if (targetSOC <= 20 || (bv > 5 && bv <= 12.8)) {
+        } else if (targetSOC <= 20 || (bv > 5 && bv <= 12.8 && socSource !== 'wh_bounded_charge')) {
           elGaugeSub.textContent = 'LOW BATTERY RESERVE';
           elGaugeSub.style.color = '#ef4444';
         } else {
-          elGaugeSub.textContent = 'NORMAL DISCHARGE';
+          elGaugeSub.textContent = 'NORMAL RESERVE';
           elGaugeSub.style.color = '#f59e0b';
         }
       }
 
-      if (elBattV) elBattV.innerHTML = `${(t.battery_voltage_v || 0).toFixed(1)}<span class="unit">V</span>`;
+      if (elBattV) {
+        elBattV.innerHTML = `${(t.battery_voltage_v || 0).toFixed(1)}<span class="unit">V</span>`;
+        if (bmsCutoff) {
+          elBattV.title = t.bms_cutoff_reason || 'BMS Charge-FET Cutoff active (voltage reflects body-diode drop or open-circuit Boost)';
+        } else if (t.resting_anchor_v) {
+          elBattV.title = `Live terminal voltage (resting anchor: ${Number(t.resting_anchor_v).toFixed(1)}V)`;
+        } else {
+          elBattV.title = 'Live battery terminal voltage';
+        }
+      }
       if (elBattA) elBattA.innerHTML = `${(t.battery_current_a || 0).toFixed(2)}<span class="unit">A</span>`;
       if (elBattW) elBattW.innerHTML = `${(t.battery_power_w || 0).toFixed(1)}<span class="unit">W</span>`;
 
       // Battery Health & Cold-Weather Freeze Protection
       const bTemp = t.battery_temp_c !== undefined ? t.battery_temp_c : 20;
       if (elBattFreezeStatus) {
-        if (bTemp <= 0) {
+        if (bmsCutoff) {
+          elBattFreezeStatus.textContent = `❄️ BMS Charge Cutoff (${bTemp}°C probe)`;
+          elBattFreezeStatus.className = 'freeze-warn-tag';
+        } else if (bTemp <= 0) {
           elBattFreezeStatus.textContent = '❄️ FREEZE LOCKOUT (≤0°C)';
           elBattFreezeStatus.className = 'freeze-warn-tag';
         } else if (bTemp <= 4) {
@@ -3173,7 +3264,13 @@
         }
       }
       if (elBattHealthRating) {
-        elBattHealthRating.textContent = `HEALTH: 100% (${t.battery_type || 'LFP'})`;
+        const prof = t.controller_profile;
+        if (prof && prof.boost_v) {
+          elBattHealthRating.textContent = `PROFILE: ${prof.recognized_voltage_v || 12}V LFP (${Number(prof.boost_v).toFixed(1)}V Boost)`;
+          elBattHealthRating.title = `Verified Rover 0xE003–0xE012: ${prof.battery_type}, Sys=${prof.system_voltage_setting} (${prof.recognized_voltage_v}V), Boost=${Number(prof.boost_v).toFixed(1)}V (${prof.boost_duration_min || 0}m), Float=${Number(prof.float_v || 0).toFixed(1)}V, Over-Disch=${Number(prof.over_discharge_v || 0).toFixed(1)}V`;
+        } else {
+          elBattHealthRating.textContent = `HEALTH: 100% (${t.battery_type || 'LFP'})`;
+        }
       }
 
       // Update Dual-Needle Speedometer & Solar PV Metrics
@@ -3198,7 +3295,9 @@
 
       // Update Voltworks 1000W Inverter & Autonomy Hub
       if (elAutonomyUsableWh) elAutonomyUsableWh.textContent = `${usableWh.toLocaleString()} Wh`;
-      if (elAutonomySocSub) elAutonomySocSub.textContent = `100Ah LiFePO4 • ${targetSOC}% Full`;
+      if (elAutonomySocSub) {
+        elAutonomySocSub.textContent = `100Ah LiFePO4 • ~${targetSOC}% Est.${bmsCutoff ? ' (BMS Cutoff)' : ''}`;
+      }
 
       function formatRuntime(hours) {
         if (hours <= 0) return '0 hrs';
@@ -3244,8 +3343,9 @@
       updateSolarPotentialAndCurtailment(
         t.pv_voltage_v,
         t.pv_power_w,
-        t.battery_soc_percent,
-        t.max_charging_power_today_w
+        targetSOC,
+        t.max_charging_power_today_w,
+        bmsCutoff
       );
       updateHumanNarrative(t);
       if (window.RenologyPowerFlow) {

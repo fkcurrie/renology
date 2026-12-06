@@ -41,6 +41,7 @@ type Engine struct {
 	cfg                  AlertConfig
 	batteryState         int // 0=normal, 1=warning, 2=critical
 	freezeState          int // 0=normal, 1=warning, 2=critical
+	bmsCutoffActive      bool
 	activeFaultCode      uint32
 	bleOffline           bool
 	cameraOffline        bool
@@ -142,6 +143,8 @@ func (e *Engine) hydrateStateFromStore(ctx context.Context) {
 						e.freezeState = 2
 					case "freeze_warning":
 						e.freezeState = 1
+					case "bms_charge_cutoff":
+						e.bmsCutoffActive = true
 					}
 				}
 			case CategoryLink:
@@ -372,10 +375,52 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 		}
 	}
 
+	// 0. BMS Charge-FET Cutoff transition (e.g. cold internal LiFePO4 BMS
+	// locking out charging, causing −0.6V body-diode drop at rest and 14.3V
+	// open-circuit Boost at 0W in daylight).
+	if t.BatteryVoltage > 5.0 && t.IsLFP() {
+		if t.BMSChargeCutoff && !e.bmsCutoffActive && e.canFireLocked("bms_charge_cutoff", now) {
+			e.bmsCutoffActive = true
+			e.lastRuleFiredAt["bms_charge_cutoff"] = now
+			effSOC, _ := t.EffectiveBatterySOC()
+			reason := fallbackStr(t.BMSCutoffReason, "Internal LiFePO4 BMS opened its Charge MOSFET")
+			body := fmt.Sprintf("%s. Holding estimated reserve at ~%d%% (pre-cutoff rest %.1fV; live terminal %.2fV · probe %d°C). Charging will resume automatically once cells warm up.",
+				reason, effSOC, t.RestingAnchorV, t.BatteryVoltage, t.BatteryTemperatureC)
+			pending = append(pending, Notification{
+				Timestamp: now,
+				Category:  CategoryFreeze,
+				Severity:  SeverityWarning,
+				RuleKey:   "bms_charge_cutoff",
+				Title:     fmt.Sprintf("❄️ BMS Charge Cutoff Active (~%d%% Held)", effSOC),
+				Body:      body,
+				URL:       "/",
+				Tag:       "renology-freeze-guard",
+			})
+		} else if !t.BMSChargeCutoff && e.bmsCutoffActive {
+			e.bmsCutoffActive = false
+			if cfg.NotifyRecovery && e.canFireLocked("bms_cutoff_cleared", now) {
+				e.lastRuleFiredAt["bms_cutoff_cleared"] = now
+				effSOC, _ := t.EffectiveBatterySOC()
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryFreeze,
+					Severity:  SeverityRecovery,
+					RuleKey:   "bms_cutoff_cleared",
+					Title:     fmt.Sprintf("🛡️ BMS Charging Resumed (%.2fV)", t.BatteryVoltage),
+					Body:      fmt.Sprintf("LiFePO4 BMS Charge MOSFET re-closed at %.2fV (~%d%% LFP · Solar %dW · Battery %d°C).", t.BatteryVoltage, effSOC, t.PVPower, t.BatteryTemperatureC),
+					URL:       "/",
+					Tag:       "renology-freeze-guard",
+				})
+			}
+		}
+	}
+
 	// 1. Battery Low / Critical (triggers on EITHER true LiFePO4 pack voltage OR
 	// controller SoC, with voltage + SoC recovery hysteresis so Rover's inflated
 	// lead-acid % curve never masks a depleted LiFePO4 bank).
-	if t.BatteryVoltage > 5.0 {
+	// Suppressed while BMS Charge-FET Cutoff is active so −0.6V body-diode drops
+	// and open-circuit 14.3V Boost rails never trigger false battery alerts.
+	if t.BatteryVoltage > 5.0 && !t.BMSChargeCutoff {
 		effSOC, isLFP := t.EffectiveBatterySOC()
 		socLabel := fmt.Sprintf("%d%%", t.BatterySOC)
 		if isLFP {
@@ -384,6 +429,12 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 		isCrit := t.BatterySOC <= cfg.LowBatteryCritPct || (cfg.LowBatteryCritV > 0 && t.BatteryVoltage <= cfg.LowBatteryCritV)
 		isWarn := t.BatterySOC <= cfg.LowBatteryWarnPct || (cfg.LowBatteryWarnV > 0 && t.BatteryVoltage <= cfg.LowBatteryWarnV)
 		isRecovered := t.BatterySOC >= cfg.LowBatteryWarnPct+5 && (cfg.BatteryRecoveryV <= 0 || t.BatteryVoltage >= cfg.BatteryRecoveryV)
+		// During active daytime charging tracked by LFPTracker, prevent small
+		// 3–16W surface-charge voltage bumps (12.8V -> 13.2V) from flapping
+		// "Battery Recovered" unless real Wh-bounded SOC actually recovered.
+		if isLFP && t.BatterySOCSource == models.SOCSourceWhBoundedCharge {
+			isRecovered = isRecovered && effSOC >= cfg.LowBatteryWarnPct+5
+		}
 		switch {
 		case isCrit:
 			if e.batteryState < 2 && e.canFireLocked("battery_critical", now) {
@@ -436,7 +487,8 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 	// 1b. Solar Harvest Anomaly: bright sun at the weather station (>= 250 W/m²)
 	// sustained for >= 30 min while the series-wired array produces < 30W on a
 	// non-full battery (< 13.4V) indicates wet leaves, snow, or winter shading.
-	if e.latestWeather != nil && e.latestWeather.Online && e.latestWeather.SolarRadWM2 != nil {
+	// Suppressed during BMS Charge Cutoff because 0W is caused by the cold BMS.
+	if e.latestWeather != nil && e.latestWeather.Online && e.latestWeather.SolarRadWM2 != nil && !t.BMSChargeCutoff {
 		rad := *e.latestWeather.SolarRadWM2
 		if rad >= 250.0 && t.PVPower < 30 && t.BatteryVoltage > 5.0 && t.BatteryVoltage < 13.4 {
 			if e.harvestAnomalySince.IsZero() {

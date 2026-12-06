@@ -5,14 +5,15 @@ import "time"
 // HistoryPoint24h represents a downsampled time-series point for the 24-hour solar power chart.
 type HistoryPoint24h struct {
 	Timestamp       time.Time `json:"timestamp"`
-	TimeLabel       string    `json:"time_label"`                  // e.g. "08:15"
-	SolarPowerW     int       `json:"solar_power_w"`               // Solar Power Watts (PV Generation)
-	BatteryPowerW   int       `json:"battery_power_w"`             // Battery Routing Watts (Vbat * Ibat)
-	PVVoltage       float64   `json:"pv_voltage_v"`                // Solar Panel Voltage
-	BatterySOC      int       `json:"battery_soc"`                 // Battery State of Charge %
-	BatteryVoltage  float64   `json:"battery_voltage_v"`           // Battery Voltage
+	TimeLabel       string    `json:"time_label"`                     // e.g. "08:15"
+	SolarPowerW     int       `json:"solar_power_w"`                  // Solar Power Watts (PV Generation)
+	BatteryPowerW   int       `json:"battery_power_w"`                // Battery Routing Watts (Vbat * Ibat)
+	PVVoltage       float64   `json:"pv_voltage_v"`                   // Solar Panel Voltage
+	BatterySOC      int       `json:"battery_soc"`                    // Calibrated Battery State of Charge %
+	BatteryVoltage  float64   `json:"battery_voltage_v"`              // Battery Voltage
+	BMSChargeCutoff bool      `json:"bms_charge_cutoff,omitempty"`    // True when LiFePO4 BMS Charge-FET Cutoff was active
 	SolarIrradiance float64   `json:"solar_irradiance_wm2,omitempty"` // Local Weather Station Pyranometer (W/m²)
-	SunPotentialW   int       `json:"sun_potential_w,omitempty"`   // Available Optical Sun Power on 400W Array (W)
+	SunPotentialW   int       `json:"sun_potential_w,omitempty"`      // Available Optical Sun Power on 400W Array (W)
 }
 
 // DailySummary7d represents a daily solar production record for the 7-day history chart.
@@ -39,29 +40,29 @@ type DailySummaryRecord struct {
 
 // MonthlySummaryRecord represents an aggregated monthly production record for the 1-year view.
 type MonthlySummaryRecord struct {
-	MonthKey       string  `json:"month_key"`       // "2026-09"
-	MonthLabel     string  `json:"month_label"`     // e.g. "Sep 2026"
-	TotalEnergyWh  int     `json:"total_energy_wh"` // Total generation in month (Wh)
-	TotalEnergyKWh float64 `json:"total_energy_kwh"`// Total generation in month (kWh)
-	PeakWatts      int     `json:"peak_watts"`      // Peak power observed in month (Watts)
-	DaysCounted    int     `json:"days_counted"`    // Number of days in month
-	DailyAvgWh     int     `json:"daily_avg_wh"`    // Daily average generation in Wh
+	MonthKey       string  `json:"month_key"`        // "2026-09"
+	MonthLabel     string  `json:"month_label"`      // e.g. "Sep 2026"
+	TotalEnergyWh  int     `json:"total_energy_wh"`  // Total generation in month (Wh)
+	TotalEnergyKWh float64 `json:"total_energy_kwh"` // Total generation in month (kWh)
+	PeakWatts      int     `json:"peak_watts"`       // Peak power observed in month (Watts)
+	DaysCounted    int     `json:"days_counted"`     // Number of days in month
+	DailyAvgWh     int     `json:"daily_avg_wh"`     // Daily average generation in Wh
 }
 
 // SunTimes encapsulates official astronomical sunrise and sunset data for a specific location.
 type SunTimes struct {
-	Location    string    `json:"location"`     // e.g. "Dorset, Ontario"
-	Latitude    float64   `json:"latitude"`     // 45.2447
-	Longitude   float64   `json:"longitude"`    // -78.8950
-	Sunrise     time.Time `json:"sunrise"`      // Exact sunrise timestamp
-	Sunset      time.Time `json:"sunset"`       // Exact sunset timestamp
-	SolarNoon   time.Time `json:"solar_noon"`    // Exact solar noon timestamp
-	SunriseTime string    `json:"sunrise_time"` // "07:11"
-	SunsetTime  string    `json:"sunset_time"`  // "19:00"
-	SolarNoonTime string  `json:"solar_noon_time"` // "13:05"
-	DayLength   string    `json:"day_length"`   // e.g. "11h 49m"
-	IsDaylight  bool      `json:"is_daylight"`  // true if current time is between sunrise and sunset
-	Source      string    `json:"source"`       // "NOAA / NRC Canada Official Ephemeris"
+	Location      string    `json:"location"`        // e.g. "Dorset, Ontario"
+	Latitude      float64   `json:"latitude"`        // 45.2447
+	Longitude     float64   `json:"longitude"`       // -78.8950
+	Sunrise       time.Time `json:"sunrise"`         // Exact sunrise timestamp
+	Sunset        time.Time `json:"sunset"`          // Exact sunset timestamp
+	SolarNoon     time.Time `json:"solar_noon"`      // Exact solar noon timestamp
+	SunriseTime   string    `json:"sunrise_time"`    // "07:11"
+	SunsetTime    string    `json:"sunset_time"`     // "19:00"
+	SolarNoonTime string    `json:"solar_noon_time"` // "13:05"
+	DayLength     string    `json:"day_length"`      // e.g. "11h 49m"
+	IsDaylight    bool      `json:"is_daylight"`     // true if current time is between sunrise and sunset
+	Source        string    `json:"source"`          // "NOAA / NRC Canada Official Ephemeris"
 }
 
 // PeakRecord details the exact timestamp, voltage, watts, and battery context when a record was established.
@@ -113,8 +114,8 @@ type RecentMinutePoint struct {
 	SolarPowerW    int       `json:"solar_power_w"`     // Average Solar Power (Watts)
 	PeakSolarW     int       `json:"peak_solar_w"`      // Peak Solar Power in minute
 	BatterySOC     int       `json:"battery_soc"`       // Battery SOC %
-	BatteryVoltage float64   `json:"battery_voltage_v"`  // Battery Voltage
-	BatteryCurrent float64   `json:"battery_current_a"`  // Net Battery Current
+	BatteryVoltage float64   `json:"battery_voltage_v"` // Battery Voltage
+	BatteryCurrent float64   `json:"battery_current_a"` // Net Battery Current
 	TodayYieldWh   int       `json:"today_yield_wh"`    // Today's cumulative generation
 	Mode           string    `json:"mode"`              // e.g. "Float / Standby", "Active MPPT"
 }
@@ -136,4 +137,3 @@ type RecentHistoryResponse struct {
 	StatusSummary  string              `json:"status_summary"`
 	MinutePoints   []RecentMinutePoint `json:"minute_points"`
 }
-

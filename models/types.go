@@ -23,6 +23,26 @@ var BatteryTypeText = map[uint16]string{
 	5: "Custom",
 }
 
+// ControllerChargeProfile holds read-only Renogy Rover EEPROM charge-profile
+// registers (0xE003–0xE012) verified once on BLE connect.
+type ControllerChargeProfile struct {
+	SystemVoltageSetting string  `json:"system_voltage_setting"`            // "Auto", "12V", "24V", etc.
+	RecognizedVoltageV   int     `json:"recognized_voltage_v"`              // 12 or 24
+	BatteryTypeCode      uint16  `json:"battery_type_code"`                 // 1=Open, 2=Sealed, 3=Gel, 4=Lithium, 5=Custom
+	BatteryType          string  `json:"battery_type"`                      // e.g. "Lithium (LFP)"
+	OverVoltageV         float64 `json:"over_voltage_v,omitempty"`          // 0xE005
+	ChargingLimitV       float64 `json:"charging_limit_v,omitempty"`        // 0xE006
+	EqualizeV            float64 `json:"equalize_v,omitempty"`              // 0xE007
+	BoostV               float64 `json:"boost_v,omitempty"`                 // 0xE008
+	FloatV               float64 `json:"float_v,omitempty"`                 // 0xE009
+	BoostReturnV         float64 `json:"boost_return_v,omitempty"`          // 0xE00A
+	OverDischargeReturnV float64 `json:"over_discharge_return_v,omitempty"` // 0xE00B
+	UnderVoltageWarnV    float64 `json:"under_voltage_warn_v,omitempty"`    // 0xE00C
+	OverDischargeV       float64 `json:"over_discharge_v,omitempty"`        // 0xE00D
+	OverDischargeLimitV  float64 `json:"over_discharge_limit_v,omitempty"`  // 0xE00E
+	BoostDurationMin     int     `json:"boost_duration_min,omitempty"`      // 0xE012
+}
+
 // Telemetry represents a decoded snapshot of Renogy device data.
 type Telemetry struct {
 	Timestamp  time.Time `json:"timestamp"`
@@ -34,17 +54,23 @@ type Telemetry struct {
 	RSSI       int       `json:"rssi,omitempty"`
 
 	// Real-time metrics
-	BatterySOC             int     `json:"battery_soc_percent"`               // Controller-reported % (0-100)
-	BatteryLFPSOC          *int    `json:"battery_lfp_soc_percent,omitempty"` // True 4S LiFePO4 voltage-estimated % (0-100)
-	BatteryVoltage         float64 `json:"battery_voltage_v"`                 // Volts
-	BatteryCurrent         float64 `json:"battery_current_a"`                 // Amps
-	BatteryPower           float64 `json:"battery_power_w"`                   // Calculated Watts
-	ControllerTemperatureC int     `json:"controller_temp_c"`                 // °C
-	BatteryTemperatureC    int     `json:"battery_temp_c"`                    // °C
-	ChargingStatus         string  `json:"charging_status"`                   // e.g. "MPPT", "Floating", etc.
-	BatteryType            string  `json:"battery_type,omitempty"`            // e.g. "Lithium (LFP)"
-	RatedVoltageVolts      int     `json:"rated_voltage_v,omitempty"`
-	RatedCurrentAmps       int     `json:"rated_current_a,omitempty"`
+	BatterySOC             int                      `json:"battery_soc_percent"`               // Controller-reported % (0-100)
+	BatteryLFPSOC          *int                     `json:"battery_lfp_soc_percent,omitempty"` // Stabilised 4S LiFePO4 SOC estimate (0-100)
+	BatterySOCSource       string                   `json:"battery_soc_source,omitempty"`      // "resting_ocv", "wh_bounded_charge", "bms_cutoff_held", "live_lfp_curve"
+	BMSChargeCutoff        bool                     `json:"bms_charge_cutoff,omitempty"`       // True when internal BMS Charge MOSFET is open
+	BMSCutoffReason        string                   `json:"bms_cutoff_reason,omitempty"`       // Human-readable BMS cutoff explanation
+	RestingAnchorV         float64                  `json:"resting_anchor_v,omitempty"`        // Last settled resting pack voltage (V)
+	RestingAnchorAt        string                   `json:"resting_anchor_at,omitempty"`       // RFC3339 timestamp of resting anchor
+	ControllerProfile      *ControllerChargeProfile `json:"controller_profile,omitempty"`      // Read-only Rover 0xE003-0xE012 setpoints
+	BatteryVoltage         float64                  `json:"battery_voltage_v"`                 // Volts
+	BatteryCurrent         float64                  `json:"battery_current_a"`                 // Amps
+	BatteryPower           float64                  `json:"battery_power_w"`                   // Calculated Watts
+	ControllerTemperatureC int                      `json:"controller_temp_c"`                 // °C
+	BatteryTemperatureC    int                      `json:"battery_temp_c"`                    // °C
+	ChargingStatus         string                   `json:"charging_status"`                   // e.g. "MPPT", "Floating", etc.
+	BatteryType            string                   `json:"battery_type,omitempty"`            // e.g. "Lithium (LFP)"
+	RatedVoltageVolts      int                      `json:"rated_voltage_v,omitempty"`
+	RatedCurrentAmps       int                      `json:"rated_current_a,omitempty"`
 
 	// Solar PV metrics
 	PVVoltage float64 `json:"pv_voltage_v"` // Volts
