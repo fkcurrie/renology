@@ -331,30 +331,37 @@ Off-grid solar installations are frequently situated behind mobile cellular hots
 ### 6.2 Cloud Infrastructure & Deployment
 - **Project ID**: `solaria-solar` (Project Number: `952659886764`)
 - **Region**: `us-central1`
-- **Service Name**: `renology`
+- **Service Name**: `renology` (Native Google Cloud IAP enforced: `--no-allow-unauthenticated --iap`)
 - **Live URL**: `https://renology-952659886764.us-central1.run.app` (Custom domain: `solar.sfle.ca`)
+- **Non-Expiring Deployer Service Account**: `renology-deployer@solaria-solar.iam.gserviceaccount.com`
+  - Named `gcloud` configuration: **`renology-deploy`** (`CLOUDSDK_ACTIVE_CONFIG_NAME=renology-deploy`)
+  - Local `0600` key: `~/.config/renology/deployer-sa.json` (symlinked at `~/.gemini-remote-home/.config/renology/deployer-sa.json`), mirroring `anran-deploy`
+  - Scoped least-privilege roles: `roles/artifactregistry.writer`, `roles/browser`, `roles/cloudbuild.builds.editor`, `roles/datastore.user`, `roles/iap.admin`, `roles/logging.viewer`, `roles/run.admin`, `roles/serviceusage.serviceUsageConsumer`, `roles/storage.objectAdmin`, plus `roles/iam.serviceAccountUser` on `952659886764-compute@developer.gserviceaccount.com`.
 - **Container Build Pipeline**:
   ```bash
-  # Submit Dockerfile build to Cloud Build and push to Artifact Registry
-  gcloud builds submit --tag us-central1-docker.pkg.dev/solaria-solar/cloud-run-source-deploy/renology:latest . --project solaria-solar
+  # Submit Dockerfile build to Cloud Build and push to Artifact Registry (using renology-deploy SA)
+  CLOUDSDK_ACTIVE_CONFIG_NAME=renology-deploy gcloud builds submit \
+    --tag us-central1-docker.pkg.dev/solaria-solar/cloud-run-source-deploy/renology:latest . \
+    --project solaria-solar
 
-  # Deploy to Cloud Run with unauthenticated public read access
-  gcloud run deploy renology \
+  # Deploy to Cloud Run preserving native Google Cloud IAP protection
+  CLOUDSDK_ACTIVE_CONFIG_NAME=renology-deploy gcloud run deploy renology \
     --image us-central1-docker.pkg.dev/solaria-solar/cloud-run-source-deploy/renology:latest \
     --project solaria-solar \
     --region us-central1 \
-    --allow-unauthenticated
+    --no-allow-unauthenticated \
+    --iap
   ```
-  *(Or execute `./scripts/deploy_cloud_run.sh`)*.
+  *(Or execute `./scripts/deploy_cloud_run.sh`, which automatically selects `CLOUDSDK_ACTIVE_CONFIG_NAME=renology-deploy`; pass `--bootstrap` with an Owner account only for initial project setup.)*
 
 ### 6.3 Security & Token Authentication
-- Telemetry push ingress (`/api/telemetry/push`) requires bearer token validation matching `RENOLOGY_CLOUD_TOKEN`.
+- **Native Cloud Run IAP**: All external dashboard access requires Google Cloud IAP authentication (`domain:sfle.ca`, `user:frank@sfle.ca`, and the cottage edge pusher SA `renology-edge-sa@solaria-solar.iam.gserviceaccount.com`). Always preserve `--no-allow-unauthenticated --iap` on every deploy.
+- Telemetry push ingress (`/api/telemetry/push`) additionally requires bearer/header token validation matching `RENOLOGY_CLOUD_TOKEN`, paired with self-signed IAP JWT auth via `edge-sa.json` on the Surface Go 2.
 - The secret token is stored on the Surface Go 2 in `~/.config/renology/renology.env` (file permissions `0600`):
   ```bash
   RENOLOGY_CLOUD_URL=https://renology-952659886764.us-central1.run.app
   RENOLOGY_CLOUD_TOKEN=<secret-token>
   ```
-- Public read endpoints (`/`, `/api/status`, `/api/history`, `/api/weather`) remain open for low-latency family and operational monitoring on mobile phones and laptops.
 
 ---
 

@@ -8,6 +8,26 @@ REGION="${GCP_REGION:-us-central1}"
 SERVICE_NAME="${SERVICE_NAME:-renology}"
 DOMAIN="${CUSTOM_DOMAIN:-solar.sfle.ca}"
 DASHBOARD_URL="${DASHBOARD_URL:-https://renology-952659886764.us-central1.run.app}"
+BOOTSTRAP=0
+if [[ "${1:-}" == "--bootstrap" ]]; then
+    BOOTSTRAP=1
+fi
+
+REAL_HOME="$(getent passwd "$(id -un)" | cut -d: -f6 || echo "${HOME}")"
+
+# Prefer the non-expiring least-privilege renology-deploy gcloud configuration when present.
+if [[ -z "${CLOUDSDK_ACTIVE_CONFIG_NAME:-}" ]]; then
+    if gcloud config configurations describe renology-deploy >/dev/null 2>&1; then
+        export CLOUDSDK_ACTIVE_CONFIG_NAME="renology-deploy"
+    elif [[ -f "${REAL_HOME}/.config/renology/deployer-sa.json" ]]; then
+        gcloud config configurations create renology-deploy --no-activate --quiet >/dev/null 2>&1 || true
+        gcloud config set project "${PROJECT_ID}" --configuration=renology-deploy --quiet
+        gcloud config set run/region "${REGION}" --configuration=renology-deploy --quiet
+        gcloud auth activate-service-account --key-file="${REAL_HOME}/.config/renology/deployer-sa.json" --configuration=renology-deploy --quiet
+        export CLOUDSDK_ACTIVE_CONFIG_NAME="renology-deploy"
+    fi
+fi
+DEPLOY_ACCOUNT="$(gcloud config get-value account 2>/dev/null || true)"
 
 echo "========================================================"
 echo "  Deploying Renology Solar Cloud Relay to Cloud Run"
@@ -16,10 +36,10 @@ echo " Project:  ${PROJECT_ID}"
 echo " Region:   ${REGION}"
 echo " Service:  ${SERVICE_NAME}"
 echo " Domain:   ${DOMAIN}"
+echo " Account:  ${DEPLOY_ACCOUNT:-default}"
 echo "========================================================"
 
 # Resolve persistent sync token (check split-HOME fallback & existing Cloud Run service before generating)
-REAL_HOME="$(getent passwd "$(id -un)" | cut -d: -f6 || echo "${HOME}")"
 TOKEN_FILE="${RENOLOGY_TOKEN_FILE:-${HOME}/.config/renology/cloud_token.txt}"
 if [[ ! -f "${TOKEN_FILE}" && -f "${REAL_HOME}/.config/renology/cloud_token.txt" ]]; then
     TOKEN_FILE="${REAL_HOME}/.config/renology/cloud_token.txt"
@@ -38,34 +58,29 @@ else
     chmod 600 "${TOKEN_FILE}"
 fi
 
-# Ensure project exists and is active
-if ! gcloud projects describe "${PROJECT_ID}" &>/dev/null; then
-    echo "Creating Google Cloud project: ${PROJECT_ID}..."
-    gcloud projects create "${PROJECT_ID}" --name="Renology Solar Monitoring"
-fi
-gcloud config set project "${PROJECT_ID}"
-
-# Enable necessary Google Cloud APIs
-echo "Enabling Cloud Run, Cloud Build, Artifact Registry, Firestore, and IAP APIs..."
-gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com firestore.googleapis.com iap.googleapis.com --project "${PROJECT_ID}"
-
-# Ensure Firestore Native database exists for persistent Web Push subscriptions & alert history
-echo "Ensuring Firestore Native database in ${REGION}..."
-if ! gcloud firestore databases list --project "${PROJECT_ID}" --format='value(name)' 2>/dev/null | grep -q '/(default)$'; then
-    gcloud firestore databases create \
-        --database='(default)' \
-        --location="${REGION}" \
-        --type=firestore-native \
-        --project="${PROJECT_ID}"
-fi
-
-# Grant the Cloud Run runtime service account Firestore access
 PROJECT_NUMBER=$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')
-COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
-gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
-    --member="serviceAccount:${COMPUTE_SA}" \
-    --role="roles/datastore.user" \
-    --quiet >/dev/null
+
+# One-time project bootstrap (APIs, Firestore database creation, project-level IAM).
+# Skipped on routine deployer-SA runs; pass --bootstrap with an Owner account for initial setup.
+if [[ "${BOOTSTRAP}" == "1" ]]; then
+    echo "Running one-time project bootstrap..."
+    gcloud services enable run.googleapis.com cloudbuild.googleapis.com artifactregistry.googleapis.com firestore.googleapis.com iap.googleapis.com cloudresourcemanager.googleapis.com --project "${PROJECT_ID}"
+
+    echo "Ensuring Firestore Native database in ${REGION}..."
+    if ! gcloud firestore databases list --project "${PROJECT_ID}" --format='value(name)' 2>/dev/null | grep -q '/(default)$'; then
+        gcloud firestore databases create \
+            --database='(default)' \
+            --location="${REGION}" \
+            --type=firestore-native \
+            --project="${PROJECT_ID}"
+    fi
+
+    COMPUTE_SA="${PROJECT_NUMBER}-compute@developer.gserviceaccount.com"
+    gcloud projects add-iam-policy-binding "${PROJECT_ID}" \
+        --member="serviceAccount:${COMPUTE_SA}" \
+        --role="roles/datastore.user" \
+        --quiet >/dev/null
+fi
 
 # Build container image with Cloud Build and Dockerfile
 IMAGE_NAME="${REGION}-docker.pkg.dev/${PROJECT_ID}/cloud-run-source-deploy/${SERVICE_NAME}:latest"
