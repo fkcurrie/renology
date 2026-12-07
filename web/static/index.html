@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Renology">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=2.9.6">
+  <link rel="stylesheet" href="style.css?v=2.9.7">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
 </head>
 <body class="kiosk-mode">
@@ -195,6 +195,26 @@
         </div>
         <button id="pfDetailClose" class="pf-detail-close" title="Close details" aria-label="Close component details">✕</button>
       </div>
+    </section>
+
+    <!-- Hourly Gemini 4.0 Energy Advisor -->
+    <section class="advisor-card" id="advisorSection" data-mode="normal" aria-label="Hourly Gemini 4.0 Energy Advisor">
+      <div class="advisor-head">
+        <div class="advisor-title-row">
+          <span class="advisor-ico">✨</span>
+          <span class="advisor-title">HOURLY ENERGY ADVISOR</span>
+          <span class="advisor-mode-badge mode-normal" id="advisorModeBadge">NORMAL</span>
+        </div>
+        <div class="advisor-head-right">
+          <span class="advisor-meta" id="advisorMeta">Loading forecast &amp; strategy…</span>
+          <button type="button" class="advisor-refresh-btn" id="advisorRefreshBtn" title="Refresh Gemini 4.0 Energy Advisor">↻</button>
+        </div>
+      </div>
+      <div class="advisor-headline" id="advisorHeadline">Evaluating battery thermal state, solar forecast &amp; cottage load budget…</div>
+      <div class="advisor-diagnosis" id="advisorDiagnosis"></div>
+      <div class="advisor-anomaly" id="advisorAnomaly" style="display: none;"></div>
+      <div class="advisor-pills" id="advisorPills"></div>
+      <ul class="advisor-recs" id="advisorRecs" style="display: none;"></ul>
     </section>
 
     <!-- Main Gauge & Metrics Grid -->
@@ -763,6 +783,7 @@
   </div>
 
   <script src="powerflow.js?v=1.2.0"></script>
+  <script src="advisor.js?v=1.0.0"></script>
   <script src="app.js?v=2.9.0"></script>
   <script src="camera.js?v=3.1.0"></script>
   <script src="notifications.js?v=1.4.0"></script>

@@ -25,6 +25,7 @@ import (
 	"golang.org/x/net/http2"
 	"golang.org/x/net/http2/h2c"
 
+	"renology/advisor"
 	"renology/camera"
 	"renology/models"
 	"renology/notifications"
@@ -61,6 +62,9 @@ type Server struct {
 	cachedSolarWindows   *models.SolarWindowsResponse
 	cachedPanelScan      *models.PanelScanReport
 	cachedPanelScanImage []byte
+	cachedAdvisor        *models.EnergyAdvisorReport
+	lastAdvisorRun       time.Time
+	advisorEngine        *advisor.Engine
 	cameraRelay          *camera.Relay
 	eventStore           *camera.EventStore
 	notifier             *notifications.Engine
@@ -134,6 +138,10 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		lastTestPushAt:  make(map[string]time.Time),
 		ticketSecret:    secret,
 	}
+	if !cfg.CloudRelay {
+		s.advisorEngine = advisor.NewEngine(context.Background())
+	}
+	s.loadCachedAdvisorFromDisk()
 
 	// On edge hosts (BLE poller / simulator), evaluate telemetry alerts on every local save.
 	if !cfg.CloudRelay && cfg.Storage != nil && s.notifier != nil {
@@ -154,6 +162,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	mux.HandleFunc("/api/display", s.handleDisplay)
 	s.registerNotificationRoutes(mux)
 	s.registerPanelScanRoutes(mux)
+	s.registerAdvisorRoutes(mux)
 
 	// Camera streaming & event endpoints
 	mux.HandleFunc("/api/camera/status", s.handleCameraStatus)
@@ -235,6 +244,9 @@ func (s *Server) Start(ctx context.Context) error {
 
 	if s.notifier != nil {
 		go s.notifier.StartWatchdog(ctx)
+	}
+	if !s.config.CloudRelay && s.advisorEngine != nil {
+		go s.startAdvisorLoop(ctx)
 	}
 
 	go func() {
