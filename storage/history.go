@@ -61,6 +61,7 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 	}
 
 	var points24h []models.HistoryPoint24h
+	var points24h5m []models.HistoryPoint24h
 	var points7d []models.HistoryPoint24h
 	var points30d []models.HistoryPoint24h
 	var points90d []models.HistoryPoint24h
@@ -70,8 +71,9 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 
 	if s.db != nil {
 		// 24h series uses raw telemetry replay (with 12h warm-up lookback) so rapid
-		// 15-second BMS Charge-FET body-diode drops & Boost collapses are captured accurately.
-		points24h = s.build24hSeriesFromDB(referenceTime)
+		// 15-second BMS Charge-FET body-diode drops & Boost collapses are captured accurately,
+		// producing both 96x15m points (Solar) and 288x5m points (Thermal/Temps).
+		points24h, points24h5m = s.build24hSeriesWith5mFromDB(referenceTime)
 		// 7d series uses fast SQLite 15m buckets replayed through LFPTracker.
 		points7d = s.buildBucketedSeriesFromDB(referenceTime.Add(-7*24*time.Hour), referenceTime, 15*time.Minute, "Mon 15:04")
 
@@ -108,6 +110,7 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 		// Fallback to JSONL file if database was empty or not ready
 		records := s.readAllTelemetryRecords()
 		points24h = s.build24hSeries(records, referenceTime)
+		points24h5m = buildTimeSeries(records, referenceTime.Add(-24*time.Hour), referenceTime, 5*time.Minute, "15:04")
 		points7d = s.build7dSeriesPoints(records, referenceTime)
 
 		start30d := referenceTime.Add(-30 * 24 * time.Hour)
@@ -208,20 +211,21 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 	}
 
 	resp := &models.HistoryResponse{
-		Points24h:  points24h,
-		Points7d:   points7d,
-		Points30d:  points30d,
-		Points90d:  points90d,
-		Points180d: points180d,
-		Points365d: points365d,
-		Days7d:     days7d,
-		Days30d:    days30d,
-		Days90d:    days90d,
-		Days180d:   days180d,
-		Days365d:   days365d,
-		Months12m:  months12m,
-		SunTimes:   GetDorsetSunTimes(referenceTime),
-		Peaks:      peaks,
+		Points24h:   points24h,
+		Points24h5m: points24h5m,
+		Points7d:    points7d,
+		Points30d:   points30d,
+		Points90d:   points90d,
+		Points180d:  points180d,
+		Points365d:  points365d,
+		Days7d:      days7d,
+		Days30d:     days30d,
+		Days90d:     days90d,
+		Days180d:    days180d,
+		Days365d:    days365d,
+		Months12m:   months12m,
+		SunTimes:    GetDorsetSunTimes(referenceTime),
+		Peaks:       peaks,
 	}
 
 	s.cachedHistory = resp
@@ -281,6 +285,9 @@ func buildTimeSeries(records []models.Telemetry, startWindow time.Time, now time
 		maxVolts     float64
 		sumSOC       int
 		sumBattVolt  float64
+		sumBattTemp  float64
+		sumCtrlTemp  float64
+		tempCount    int
 		bmsCutoff    bool
 	}
 
@@ -327,6 +334,11 @@ func buildTimeSeries(records []models.Telemetry, startWindow time.Time, now time
 		effSOC, _ := r.EffectiveBatterySOC()
 		b.sumSOC += effSOC
 		b.sumBattVolt += r.BatteryVoltage
+		if r.BatteryVoltage > 5.0 {
+			b.sumBattTemp += float64(r.BatteryTemperatureC)
+			b.sumCtrlTemp += float64(r.ControllerTemperatureC)
+			b.tempCount++
+		}
 		if r.BMSChargeCutoff {
 			b.bmsCutoff = true
 		}
@@ -338,7 +350,7 @@ func buildTimeSeries(records []models.Telemetry, startWindow time.Time, now time
 		b := buckets[i]
 
 		if b.count > 0 {
-			points = append(points, models.HistoryPoint24h{
+			pt := models.HistoryPoint24h{
 				Timestamp:       tBucket,
 				TimeLabel:       timeLabel,
 				SolarPowerW:     b.maxWatts,
@@ -347,7 +359,14 @@ func buildTimeSeries(records []models.Telemetry, startWindow time.Time, now time
 				BatterySOC:      b.sumSOC / b.count,
 				BatteryVoltage:  math.Round((b.sumBattVolt/float64(b.count))*100) / 100,
 				BMSChargeCutoff: b.bmsCutoff,
-			})
+			}
+			if b.tempCount > 0 {
+				bt := math.Round((b.sumBattTemp/float64(b.tempCount))*100) / 100
+				ct := math.Round((b.sumCtrlTemp/float64(b.tempCount))*100) / 100
+				pt.BatteryTempC = &bt
+				pt.ControllerTempC = &ct
+			}
+			points = append(points, pt)
 		} else {
 			// Real telemetry only: if unrecorded, values are 0
 			points = append(points, models.HistoryPoint24h{
@@ -365,17 +384,16 @@ func buildTimeSeries(records []models.Telemetry, startWindow time.Time, now time
 	return points
 }
 
-// build24hSeriesFromDB replays LFPTracker over raw SQLite rows (36h lookback)
-// and buckets into 96 aligned 15-minute points enriched with EasyWeather flux.
-func (s *Storage) build24hSeriesFromDB(now time.Time) []models.HistoryPoint24h {
-	const bucketDuration = 15 * time.Minute
-	const bucketSec = int64(900)
-	const numBuckets = 96
-
+// build24hSeriesWith5mFromDB replays LFPTracker once over raw SQLite rows
+// (36h lookback) and builds both 96 aligned 15-minute points (for Solar) and
+// 288 aligned 5-minute points (for the live 5-minute Temperature chart), both
+// enriched with EasyWeather solar irradiance and indoor/outdoor temperatures.
+func (s *Storage) build24hSeriesWith5mFromDB(now time.Time) ([]models.HistoryPoint24h, []models.HistoryPoint24h) {
 	startWindow := now.Add(-24 * time.Hour)
 	records, err := s.queryTelemetryRange(startWindow.Add(-12*time.Hour), now)
 	if err != nil {
-		return s.buildBucketedSeriesFromDB(startWindow, now, bucketDuration, "15:04")
+		return s.buildBucketedSeriesFromDB(startWindow, now, 15*time.Minute, "15:04"),
+			s.buildBucketedSeriesFromDB(startWindow, now, 5*time.Minute, "15:04")
 	}
 
 	type acc struct {
@@ -385,22 +403,21 @@ func (s *Storage) build24hSeriesFromDB(now time.Time) []models.HistoryPoint24h {
 		maxVolts     float64
 		sumSOC       int
 		sumBattVolt  float64
+		sumBattTemp  float64
+		sumCtrlTemp  float64
+		tempCount    int
 		bmsCutoff    bool
 	}
-	byEpoch := make(map[int64]*acc, numBuckets)
-	tracker := models.NewLFPTracker(models.NominalBankWh)
 
-	for i := range records {
-		r := records[i]
-		tracker.Observe(&r)
-		if r.Timestamp.Before(startWindow) || r.Timestamp.After(now) {
-			continue
-		}
-		bEpoch := (r.Timestamp.Unix() / bucketSec) * bucketSec
-		a := byEpoch[bEpoch]
+	byEpoch15 := make(map[int64]*acc, 96)
+	byEpoch5 := make(map[int64]*acc, 288)
+	tracker := models.NewLFPTracker(models.DefaultBankCapacityWh())
+
+	addTo := func(m map[int64]*acc, ep int64, r *models.Telemetry, effSOC int) {
+		a := m[ep]
 		if a == nil {
 			a = &acc{}
-			byEpoch[bEpoch] = a
+			m[ep] = a
 		}
 		a.count++
 		if r.PVPower > a.maxWatts {
@@ -416,46 +433,73 @@ func (s *Storage) build24hSeriesFromDB(now time.Time) []models.HistoryPoint24h {
 		if r.PVVoltage > a.maxVolts {
 			a.maxVolts = r.PVVoltage
 		}
-		effSOC, _ := r.EffectiveBatterySOC()
 		a.sumSOC += effSOC
 		a.sumBattVolt += r.BatteryVoltage
+		if r.BatteryVoltage > 5.0 {
+			a.sumBattTemp += float64(r.BatteryTemperatureC)
+			a.sumCtrlTemp += float64(r.ControllerTemperatureC)
+			a.tempCount++
+		}
 		if r.BMSChargeCutoff {
 			a.bmsCutoff = true
 		}
 	}
 
-	bucketMap := make(map[int64]models.HistoryPoint24h, len(byEpoch))
-	for ep, a := range byEpoch {
-		bucketMap[ep] = models.HistoryPoint24h{
-			Timestamp:       time.Unix(ep, 0),
-			SolarPowerW:     a.maxWatts,
-			BatteryPowerW:   int(math.Round(a.maxBattWatts)),
-			PVVoltage:       math.Round(a.maxVolts*10) / 10,
-			BatterySOC:      a.sumSOC / a.count,
-			BatteryVoltage:  math.Round((a.sumBattVolt/float64(a.count))*100) / 100,
-			BMSChargeCutoff: a.bmsCutoff,
+	for i := range records {
+		r := records[i]
+		tracker.Observe(&r)
+		if r.Timestamp.Before(startWindow) || r.Timestamp.After(now) {
+			continue
 		}
+		effSOC, _ := r.EffectiveBatterySOC()
+		unix := r.Timestamp.Unix()
+		addTo(byEpoch15, (unix/900)*900, &r, effSOC)
+		addTo(byEpoch5, (unix/300)*300, &r, effSOC)
 	}
-	s.enrichBucketsWithWeather(bucketMap, startWindow, now, int(bucketSec))
 
-	endEpoch := (now.Unix() / bucketSec) * bucketSec
-	points := make([]models.HistoryPoint24h, numBuckets)
-	for i := 0; i < numBuckets; i++ {
-		bEpoch := endEpoch - int64(numBuckets-1-i)*bucketSec
-		tBucket := time.Unix(bEpoch, 0).In(now.Location())
-		timeLabel := tBucket.Format("15:04")
-		if p, ok := bucketMap[bEpoch]; ok {
-			p.TimeLabel = timeLabel
-			p.Timestamp = tBucket
-			points[i] = p
-		} else {
-			points[i] = models.HistoryPoint24h{
-				Timestamp: tBucket,
-				TimeLabel: timeLabel,
+	finalize := func(byEpoch map[int64]*acc, bucketSec int64, numBuckets int) []models.HistoryPoint24h {
+		bucketMap := make(map[int64]models.HistoryPoint24h, len(byEpoch))
+		for ep, a := range byEpoch {
+			pt := models.HistoryPoint24h{
+				Timestamp:       time.Unix(ep, 0),
+				SolarPowerW:     a.maxWatts,
+				BatteryPowerW:   int(math.Round(a.maxBattWatts)),
+				PVVoltage:       math.Round(a.maxVolts*10) / 10,
+				BatterySOC:      a.sumSOC / a.count,
+				BatteryVoltage:  math.Round((a.sumBattVolt/float64(a.count))*100) / 100,
+				BMSChargeCutoff: a.bmsCutoff,
+			}
+			if a.tempCount > 0 {
+				bt := math.Round((a.sumBattTemp/float64(a.tempCount))*100) / 100
+				ct := math.Round((a.sumCtrlTemp/float64(a.tempCount))*100) / 100
+				pt.BatteryTempC = &bt
+				pt.ControllerTempC = &ct
+			}
+			bucketMap[ep] = pt
+		}
+		s.enrichBucketsWithWeather(bucketMap, startWindow, now, int(bucketSec))
+
+		endEpoch := (now.Unix() / bucketSec) * bucketSec
+		points := make([]models.HistoryPoint24h, numBuckets)
+		for i := 0; i < numBuckets; i++ {
+			bEpoch := endEpoch - int64(numBuckets-1-i)*bucketSec
+			tBucket := time.Unix(bEpoch, 0).In(now.Location())
+			timeLabel := tBucket.Format("15:04")
+			if p, ok := bucketMap[bEpoch]; ok {
+				p.TimeLabel = timeLabel
+				p.Timestamp = tBucket
+				points[i] = p
+			} else {
+				points[i] = models.HistoryPoint24h{
+					Timestamp: tBucket,
+					TimeLabel: timeLabel,
+				}
 			}
 		}
+		return points
 	}
-	return points
+
+	return finalize(byEpoch15, 900, 96), finalize(byEpoch5, 300, 288)
 }
 
 // calibrateDailySOCFromSeries overwrites daily AvgBatterySOC entries for dates

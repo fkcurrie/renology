@@ -12,7 +12,7 @@
   <meta name="apple-mobile-web-app-title" content="Renology">
   <link rel="apple-touch-icon" href="/icon-192.png">
   <link rel="icon" type="image/png" sizes="192x192" href="/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=2.9.7">
+  <link rel="stylesheet" href="style.css?v=2.9.8">
   <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>⚡</text></svg>">
 </head>
 <body class="kiosk-mode">
@@ -407,8 +407,12 @@
       <section class="card chart-card chart-24h">
         <div class="card-header chart-header-row">
           <div class="chart-title-group">
-            <div class="card-icon chart-icon">📈</div>
+            <div class="card-icon chart-icon" id="historyChartIcon">📈</div>
             <h2 id="historyChartTitle">SOLAR POWER — TODAY (24H)</h2>
+          </div>
+          <div class="chart-view-selector" id="chartViewSelector" role="tablist" aria-label="Select Chart View">
+            <button class="view-btn active" data-view="solar" role="tab" aria-selected="true">⚡ Solar</button>
+            <button class="view-btn" data-view="temps" role="tab" aria-selected="false">🌡️ Temps</button>
           </div>
           <div class="timespan-selector" id="timespanSelector" role="tablist" aria-label="Select Solar History Timespan">
             <button class="span-btn active" data-span="today" role="tab" aria-selected="true">Today</button>
@@ -435,6 +439,15 @@
           <span class="legend-item" id="legItemPeak"><span class="legend-dot peak-line-dot"></span> Peak Level</span>
           <span class="legend-item" id="legItemSun"><span class="legend-dot sunrise-dot"></span> 🌅 Sunrise / 🌇 Sunset (Dorset)</span>
           <span class="legend-time" id="window24hLabel">24-Hour Solar & Battery Flow</span>
+        </div>
+        <div class="chart-legend" id="tempChartLegend" style="display: none;">
+          <span class="legend-item"><span class="legend-dot" style="background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);"></span> Controller (°C)</span>
+          <span class="legend-item"><span class="legend-dot" style="background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.55);"></span> Battery RTS (°C)</span>
+          <span class="legend-item" id="legTempIndoor" style="display: none;"><span class="legend-dot" style="background: #a78bfa;"></span> Cabin Indoor (°C)</span>
+          <span class="legend-item" id="legTempOutdoor" style="display: none;"><span class="legend-dot" style="background: #94a3b8;"></span> Outdoor (°C)</span>
+          <span class="legend-item"><span class="legend-dot" style="background: #ef4444;"></span> 0°C Freeze Cutoff</span>
+          <span class="legend-item"><span class="legend-dot" style="background: rgba(16, 185, 129, 0.65);"></span> +5–10°C BMS Release</span>
+          <span class="legend-time" id="windowTempLabel">5-Minute Thermal Trend</span>
         </div>
       </section>
 
@@ -784,7 +797,7 @@
 
   <script src="powerflow.js?v=1.2.1"></script>
   <script src="advisor.js?v=1.0.0"></script>
-  <script src="app.js?v=2.9.1"></script>
+  <script src="app.js?v=2.9.2"></script>
   <script src="camera.js?v=3.1.0"></script>
   <script src="notifications.js?v=1.4.0"></script>
 </body>

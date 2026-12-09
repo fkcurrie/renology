@@ -392,6 +392,8 @@ SELECT
     COALESCE(ROUND(AVG(battery_v), 2), 0.0) as avg_batt_v,
     COALESCE(AVG(battery_a), 0.0) as avg_batt_a,
     COALESCE(MIN(battery_temp_c), 20) as min_batt_temp,
+    ROUND(AVG(CASE WHEN battery_v > 5.0 THEN battery_temp_c END), 2) as avg_batt_temp,
+    ROUND(AVG(CASE WHEN battery_v > 5.0 THEN controller_temp_c END), 2) as avg_ctrl_temp,
     COALESCE(MAX(power_gen_today_wh), 0) as max_wh_today,
     COALESCE(MAX(battery_type), '') as b_type,
     CASE
@@ -412,13 +414,15 @@ ORDER BY b_epoch ASC`
 	defer rows.Close()
 
 	type rawBucket struct {
-		epoch      int64
-		point      models.HistoryPoint24h
-		battA      float64
-		battTempC  int
-		whToday    int
-		battType   string
-		chargeStat string
+		epoch       int64
+		point       models.HistoryPoint24h
+		battA       float64
+		battTempC   int
+		avgBattTemp sql.NullFloat64
+		avgCtrlTemp sql.NullFloat64
+		whToday     int
+		battType    string
+		chargeStat  string
 	}
 	var seq []rawBucket
 	for rows.Next() {
@@ -432,11 +436,21 @@ ORDER BY b_epoch ASC`
 			&rb.point.BatteryVoltage,
 			&rb.battA,
 			&rb.battTempC,
+			&rb.avgBattTemp,
+			&rb.avgCtrlTemp,
 			&rb.whToday,
 			&rb.battType,
 			&rb.chargeStat,
 		); err == nil {
 			rb.point.Timestamp = time.Unix(rb.epoch, 0)
+			if rb.avgBattTemp.Valid {
+				v := rb.avgBattTemp.Float64
+				rb.point.BatteryTempC = &v
+			}
+			if rb.avgCtrlTemp.Valid {
+				v := rb.avgCtrlTemp.Float64
+				rb.point.ControllerTempC = &v
+			}
 			seq = append(seq, rb)
 		}
 	}
@@ -480,7 +494,8 @@ ORDER BY b_epoch ASC`
 	return results, nil
 }
 
-// enrichBucketsWithWeather merges EasyWeather pyranometer readings into bucketed series.
+// enrichBucketsWithWeather merges EasyWeather pyranometer and indoor/outdoor
+// temperature readings into bucketed series.
 func (s *Storage) enrichBucketsWithWeather(results map[int64]models.HistoryPoint24h, start, end time.Time, bucketSeconds int) {
 	if s.db == nil {
 		return
@@ -488,7 +503,9 @@ func (s *Storage) enrichBucketsWithWeather(results map[int64]models.HistoryPoint
 	wQuery := `
 SELECT
     (strftime('%s', timestamp) / ?) * ? as b_epoch,
-    COALESCE(ROUND(AVG(solar_radiation_wm2), 1), 0.0) as avg_rad
+    COALESCE(ROUND(AVG(solar_radiation_wm2), 1), 0.0) as avg_rad,
+    ROUND(AVG(indoor_temp_c), 2) as avg_in_c,
+    ROUND(AVG(outdoor_temp_c), 2) as avg_out_c
 FROM weather_telemetry
 WHERE timestamp >= ? AND timestamp <= ?
 GROUP BY (strftime('%s', timestamp) / ?)`
@@ -498,20 +515,27 @@ GROUP BY (strftime('%s', timestamp) / ?)`
 		for wRows.Next() {
 			var wEpoch int64
 			var avgRad float64
-			if err := wRows.Scan(&wEpoch, &avgRad); err == nil {
+			var avgIn, avgOut sql.NullFloat64
+			if err := wRows.Scan(&wEpoch, &avgRad, &avgIn, &avgOut); err == nil {
 				// Theoretical available sun watts on Frank's 400W array (1000 W/m² = 400W)
 				sunW := int(math.Round((avgRad / 1000.0) * 400.0))
-				if pt, exists := results[wEpoch]; exists {
-					pt.SolarIrradiance = avgRad
-					pt.SunPotentialW = sunW
-					results[wEpoch] = pt
-				} else {
-					results[wEpoch] = models.HistoryPoint24h{
-						Timestamp:       time.Unix(wEpoch, 0),
-						SolarIrradiance: avgRad,
-						SunPotentialW:   sunW,
+				pt, exists := results[wEpoch]
+				if !exists {
+					pt = models.HistoryPoint24h{
+						Timestamp: time.Unix(wEpoch, 0),
 					}
 				}
+				pt.SolarIrradiance = avgRad
+				pt.SunPotentialW = sunW
+				if avgIn.Valid {
+					v := avgIn.Float64
+					pt.IndoorTempC = &v
+				}
+				if avgOut.Valid {
+					v := avgOut.Float64
+					pt.OutdoorTempC = &v
+				}
+				results[wEpoch] = pt
 			}
 		}
 	}

@@ -11,6 +11,10 @@ type HistoryPoint24h struct {
 	PVVoltage       float64   `json:"pv_voltage_v"`                   // Solar Panel Voltage
 	BatterySOC      int       `json:"battery_soc"`                    // Calibrated Battery State of Charge %
 	BatteryVoltage  float64   `json:"battery_voltage_v"`              // Battery Voltage
+	BatteryTempC    *float64  `json:"battery_temp_c,omitempty"`       // External RTS / Battery temperature (°C)
+	ControllerTempC *float64  `json:"controller_temp_c,omitempty"`    // Rover internal controller temperature (°C)
+	IndoorTempC     *float64  `json:"indoor_temp_c,omitempty"`        // Cottage indoor temperature from EasyWeather (°C)
+	OutdoorTempC    *float64  `json:"outdoor_temp_c,omitempty"`       // Outdoor temperature from EasyWeather (°C)
 	BMSChargeCutoff bool      `json:"bms_charge_cutoff,omitempty"`    // True when LiFePO4 BMS Charge-FET Cutoff was active
 	SolarIrradiance float64   `json:"solar_irradiance_wm2,omitempty"` // Local Weather Station Pyranometer (W/m²)
 	SunPotentialW   int       `json:"sun_potential_w,omitempty"`      // Available Optical Sun Power on 400W Array (W)
@@ -90,20 +94,21 @@ type PeriodPeaks struct {
 
 // HistoryResponse encapsulates both 24-hour and multi-timespan historical telemetry data.
 type HistoryResponse struct {
-	Points24h  []HistoryPoint24h      `json:"points_24h"`
-	Points7d   []HistoryPoint24h      `json:"points_7d"`
-	Points30d  []HistoryPoint24h      `json:"points_30d"`
-	Points90d  []HistoryPoint24h      `json:"points_90d"`
-	Points180d []HistoryPoint24h      `json:"points_180d"`
-	Points365d []HistoryPoint24h      `json:"points_365d"`
-	Days7d     []DailySummary7d       `json:"days_7d"`
-	Days30d    []DailySummaryRecord   `json:"days_30d"`
-	Days90d    []DailySummaryRecord   `json:"days_90d"`
-	Days180d   []DailySummaryRecord   `json:"days_180d"`
-	Days365d   []DailySummaryRecord   `json:"days_365d"`
-	Months12m  []MonthlySummaryRecord `json:"months_12m"`
-	SunTimes   *SunTimes              `json:"sun_times,omitempty"`
-	Peaks      *PeriodPeaks           `json:"peaks,omitempty"`
+	Points24h   []HistoryPoint24h      `json:"points_24h"`
+	Points24h5m []HistoryPoint24h      `json:"points_24h_5m,omitempty"`
+	Points7d    []HistoryPoint24h      `json:"points_7d"`
+	Points30d   []HistoryPoint24h      `json:"points_30d"`
+	Points90d   []HistoryPoint24h      `json:"points_90d"`
+	Points180d  []HistoryPoint24h      `json:"points_180d"`
+	Points365d  []HistoryPoint24h      `json:"points_365d"`
+	Days7d      []DailySummary7d       `json:"days_7d"`
+	Days30d     []DailySummaryRecord   `json:"days_30d"`
+	Days90d     []DailySummaryRecord   `json:"days_90d"`
+	Days180d    []DailySummaryRecord   `json:"days_180d"`
+	Days365d    []DailySummaryRecord   `json:"days_365d"`
+	Months12m   []MonthlySummaryRecord `json:"months_12m"`
+	SunTimes    *SunTimes              `json:"sun_times,omitempty"`
+	Peaks       *PeriodPeaks           `json:"peaks,omitempty"`
 }
 
 // RecentMinutePoint represents an aggregated 1-minute point in a recent telemetry report.

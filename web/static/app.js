@@ -117,9 +117,14 @@
   const tooltip7d = document.getElementById('tooltip7d');
 
   // History Chart & Timespan Selector Elements
+  const elHistoryChartIcon = document.getElementById('historyChartIcon');
   const elHistoryChartTitle = document.getElementById('historyChartTitle');
   const elHistoryChartLegend = document.getElementById('historyChartLegend');
+  const elTempChartLegend = document.getElementById('tempChartLegend');
   const elWindow24hLabel = document.getElementById('window24hLabel');
+  const elWindowTempLabel = document.getElementById('windowTempLabel');
+  const elLegTempIndoor = document.getElementById('legTempIndoor');
+  const elLegTempOutdoor = document.getElementById('legTempOutdoor');
   const elLegItemVolts = document.getElementById('legItemVolts');
   const elLegItemPower = document.getElementById('legItemPower');
   const elLegItemBatt = document.getElementById('legItemBatt');
@@ -2358,16 +2363,469 @@
     }
   }
 
+  // =========================================================================
+  // CONTROLLER & BATTERY TEMPERATURE CHART (5m Today + Multi-Timespan)
+  // =========================================================================
+  let currentChartView = 'solar';
+  try {
+    const vp = new URLSearchParams(window.location.search).get('view');
+    if (vp === 'temps' || vp === 'solar') {
+      currentChartView = vp;
+    } else {
+      const savedView = localStorage.getItem('renology_chart_view');
+      if (savedView === 'temps' || savedView === 'solar') {
+        currentChartView = savedView;
+      }
+    }
+  } catch (_) {}
+
+  let cachedTempPoints = null;
+  let cachedTempMetrics = null;
+  let activeHoverIdxTemp = -1;
+
+  function drawTempChart(points, mode) {
+    if (!ctx24h || !points || points.length === 0) return;
+    if (!mode) mode = currentTimespan || 'today';
+    cachedTempPoints = points;
+    const dims = setupHiDPI(canvas24h, ctx24h);
+    if (!dims) return;
+    const w = dims.width;
+    const h = dims.height;
+
+    const isNarrow = w < 460;
+    const padLeft = isNarrow ? 44 : 44;
+    const padRight = isNarrow ? 18 : 22;
+    const padTop = 24;
+    const padBottom = 28;
+    const plotW = w - padLeft - padRight;
+    const plotH = h - padTop - padBottom;
+
+    ctx24h.clearRect(0, 0, w, h);
+
+    let minT = Infinity;
+    let maxT = -Infinity;
+    let battMin = Infinity;
+    let battMax = -Infinity;
+    let lastBatt = null;
+    let lastCtrl = null;
+    let hasIndoor = false;
+    let hasOutdoor = false;
+
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (p.battery_temp_c != null) {
+        const v = Number(p.battery_temp_c);
+        if (v < minT) minT = v;
+        if (v > maxT) maxT = v;
+        if (v < battMin) battMin = v;
+        if (v > battMax) battMax = v;
+        lastBatt = v;
+      }
+      if (p.controller_temp_c != null) {
+        const v = Number(p.controller_temp_c);
+        if (v < minT) minT = v;
+        if (v > maxT) maxT = v;
+        lastCtrl = v;
+      }
+      if (p.indoor_temp_c != null) {
+        hasIndoor = true;
+        const v = Number(p.indoor_temp_c);
+        if (v < minT) minT = v;
+        if (v > maxT) maxT = v;
+      }
+      if (p.outdoor_temp_c != null) {
+        hasOutdoor = true;
+        const v = Number(p.outdoor_temp_c);
+        if (v < minT) minT = v;
+        if (v > maxT) maxT = v;
+      }
+    }
+
+    if (elLegTempIndoor) elLegTempIndoor.style.display = hasIndoor ? 'flex' : 'none';
+    if (elLegTempOutdoor) elLegTempOutdoor.style.display = hasOutdoor ? 'flex' : 'none';
+
+    if (!Number.isFinite(minT) || !Number.isFinite(maxT)) {
+      ctx24h.fillStyle = '#94a3b8';
+      ctx24h.font = '13px var(--font-family)';
+      ctx24h.textAlign = 'center';
+      ctx24h.fillText('No temperature samples recorded in this period yet.', w / 2, h / 2);
+      if (elPeak24h) elPeak24h.textContent = 'No temp data';
+      return;
+    }
+
+    // Keep 0°C freeze floor & +10°C BMS release band visible during cold weather
+    if (minT > -1 && maxT <= 18) {
+      minT = Math.min(minT, -1);
+      maxT = Math.max(maxT, 11);
+    } else {
+      minT = Math.floor((minT - 2) / 2) * 2;
+      maxT = Math.ceil((maxT + 2) / 2) * 2;
+    }
+    const spanT = Math.max(4, maxT - minT);
+    const stepT = spanT <= 14 ? 2 : (spanT <= 30 ? 5 : 10);
+    const yMin = Math.floor(minT / stepT) * stepT;
+    const yMax = Math.ceil(maxT / stepT) * stepT;
+    const ySpan = Math.max(stepT, yMax - yMin);
+
+    const n = points.length;
+    const xAt = idx => padLeft + (n > 1 ? (idx / (n - 1)) * plotW : plotW / 2);
+    const yAt = tempC => padTop + plotH - ((tempC - yMin) / ySpan) * plotH;
+
+    cachedTempMetrics = { padLeft, padRight, padTop, padBottom, plotW, plotH, yMin, yMax, ySpan, w, h, mode };
+
+    // Header summary pill
+    if (elPeak24h) {
+      if (lastBatt !== null && lastCtrl !== null) {
+        const delta = lastCtrl - lastBatt;
+        const sign = delta >= 0 ? '+' : '';
+        elPeak24h.textContent = `Batt ${lastBatt.toFixed(1)}°C · Ctrl ${lastCtrl.toFixed(1)}°C (Δ${sign}${delta.toFixed(1)}° · ${battMin.toFixed(0)}–${battMax.toFixed(0)}°C)`;
+      } else if (battMin !== Infinity) {
+        elPeak24h.textContent = `Batt ${battMin.toFixed(1)}°C – ${battMax.toFixed(1)}°C`;
+      }
+    }
+
+    // 1. Shaded +5°C to +10°C BMS release hysteresis band
+    const bandLo = Math.max(yMin, 5);
+    const bandHi = Math.min(yMax, 10);
+    if (bandHi > bandLo) {
+      const yTop = yAt(bandHi);
+      const yBot = yAt(bandLo);
+      ctx24h.fillStyle = 'rgba(16, 185, 129, 0.09)';
+      ctx24h.fillRect(padLeft, yTop, plotW, yBot - yTop);
+    }
+
+    // 2. Shaded BMS Charge Cutoff vertical intervals
+    const slotW = n > 1 ? plotW / (n - 1) : plotW;
+    ctx24h.fillStyle = 'rgba(56, 189, 248, 0.08)';
+    for (let i = 0; i < n; i++) {
+      if (points[i].bms_charge_cutoff) {
+        const x0 = Math.max(padLeft, xAt(i) - slotW * 0.5);
+        const x1 = Math.min(padLeft + plotW, xAt(i) + slotW * 0.5);
+        ctx24h.fillRect(x0, padTop, x1 - x0, plotH);
+      }
+    }
+
+    // 3. Horizontal Grid Lines & Left Y-Axis (°C)
+    ctx24h.font = '10px var(--font-mono)';
+    for (let tv = yMin; tv <= yMax + 0.001; tv += stepT) {
+      const yPos = yAt(tv);
+      ctx24h.beginPath();
+      ctx24h.moveTo(padLeft, yPos);
+      ctx24h.lineTo(padLeft + plotW, yPos);
+      ctx24h.strokeStyle = 'rgba(255, 255, 255, 0.06)';
+      ctx24h.lineWidth = 1;
+      ctx24h.stroke();
+
+      ctx24h.fillStyle = tv === 0 ? '#f87171' : '#94a3b8';
+      ctx24h.textAlign = 'right';
+      ctx24h.fillText(`${Math.round(tv)}°C`, padLeft - 6, yPos + 3);
+    }
+
+    // 4. 0°C LiFePO4 Freeze Cutoff Datum Line
+    if (0 >= yMin && 0 <= yMax) {
+      const yZero = yAt(0);
+      ctx24h.save();
+      ctx24h.beginPath();
+      ctx24h.setLineDash([5, 4]);
+      ctx24h.moveTo(padLeft, yZero);
+      ctx24h.lineTo(padLeft + plotW, yZero);
+      ctx24h.strokeStyle = 'rgba(239, 68, 68, 0.85)';
+      ctx24h.lineWidth = 1.4;
+      ctx24h.stroke();
+      ctx24h.restore();
+    }
+
+    // 5. Subtle ΔT fill ribbon between Controller and Battery RTS curves
+    let segStart = -1;
+    const flushRibbon = (a, b) => {
+      if (b - a < 1) return;
+      ctx24h.beginPath();
+      for (let k = a; k <= b; k++) {
+        const x = xAt(k);
+        const y = yAt(Number(points[k].controller_temp_c));
+        if (k === a) ctx24h.moveTo(x, y);
+        else ctx24h.lineTo(x, y);
+      }
+      for (let k = b; k >= a; k--) {
+        ctx24h.lineTo(xAt(k), yAt(Number(points[k].battery_temp_c)));
+      }
+      ctx24h.closePath();
+      ctx24h.fillStyle = 'rgba(148, 163, 184, 0.13)';
+      ctx24h.fill();
+    };
+    for (let i = 0; i < n; i++) {
+      const hasBoth = points[i].battery_temp_c != null && points[i].controller_temp_c != null;
+      if (hasBoth) {
+        if (segStart === -1) segStart = i;
+      } else if (segStart !== -1) {
+        flushRibbon(segStart, i - 1);
+        segStart = -1;
+      }
+    }
+    if (segStart !== -1) flushRibbon(segStart, n - 1);
+
+    // Helper to stroke a discontinuous line series cleanly across data gaps
+    const drawSeries = (key, color, width, dash) => {
+      ctx24h.save();
+      ctx24h.strokeStyle = color;
+      ctx24h.lineWidth = width;
+      ctx24h.lineJoin = 'round';
+      ctx24h.lineCap = 'round';
+      if (dash) ctx24h.setLineDash(dash);
+      let drawing = false;
+      ctx24h.beginPath();
+      for (let i = 0; i < n; i++) {
+        const raw = points[i][key];
+        if (raw == null) {
+          drawing = false;
+          continue;
+        }
+        const x = xAt(i);
+        const y = yAt(Number(raw));
+        if (!drawing) {
+          ctx24h.moveTo(x, y);
+          drawing = true;
+        } else {
+          ctx24h.lineTo(x, y);
+        }
+      }
+      ctx24h.stroke();
+      ctx24h.restore();
+    };
+
+    // 6. Draw Temperature Series (back to front)
+    if (hasOutdoor) drawSeries('outdoor_temp_c', 'rgba(148, 163, 184, 0.65)', 1.3, [2, 3]);
+    if (hasIndoor) drawSeries('indoor_temp_c', 'rgba(167, 139, 250, 0.85)', 1.6, [5, 3]);
+    drawSeries('controller_temp_c', '#f59e0b', 2.0, null);
+    drawSeries('battery_temp_c', '#38bdf8', 2.4, null);
+
+    // 7. X-Axis Time Labels
+    const targetTicks = isNarrow ? 5 : 8;
+    const stepX = Math.max(1, Math.floor((n - 1) / Math.max(1, targetTicks - 1)));
+    ctx24h.font = '10px var(--font-mono)';
+    ctx24h.fillStyle = '#94a3b8';
+    ctx24h.textAlign = 'center';
+    for (let i = 0; i < n; i += stepX) {
+      const p = points[i];
+      let lbl = p.time_label || '';
+      if (p.timestamp) {
+        const d = new Date(p.timestamp);
+        if (!isNaN(d.getTime())) {
+          if (mode === 'today') {
+            lbl = d.toLocaleTimeString('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hour12: false });
+          } else if (mode === 'week') {
+            lbl = d.toLocaleDateString('en-CA', { timeZone: 'America/Toronto', weekday: 'short', day: 'numeric' });
+          } else {
+            lbl = d.toLocaleDateString('en-CA', { timeZone: 'America/Toronto', month: 'short', day: 'numeric' });
+          }
+        }
+      }
+      ctx24h.fillText(lbl, xAt(i), padTop + plotH + 16);
+    }
+
+    // 8. Active Hover / Touch Crosshair
+    if (activeHoverIdxTemp >= 0 && activeHoverIdxTemp < n) {
+      const hx = xAt(activeHoverIdxTemp);
+      const hp = points[activeHoverIdxTemp];
+      ctx24h.save();
+      ctx24h.beginPath();
+      ctx24h.moveTo(hx, padTop);
+      ctx24h.lineTo(hx, padTop + plotH);
+      ctx24h.strokeStyle = 'rgba(226, 232, 240, 0.45)';
+      ctx24h.lineWidth = 1;
+      ctx24h.setLineDash([3, 3]);
+      ctx24h.stroke();
+      ctx24h.restore();
+
+      const drawDot = (val, fill) => {
+        if (val == null) return;
+        ctx24h.beginPath();
+        ctx24h.arc(hx, yAt(Number(val)), 4.5, 0, Math.PI * 2);
+        ctx24h.fillStyle = fill;
+        ctx24h.fill();
+        ctx24h.strokeStyle = '#0f172a';
+        ctx24h.lineWidth = 1.5;
+        ctx24h.stroke();
+      };
+      drawDot(hp.outdoor_temp_c, '#94a3b8');
+      drawDot(hp.indoor_temp_c, '#a78bfa');
+      drawDot(hp.controller_temp_c, '#f59e0b');
+      drawDot(hp.battery_temp_c, '#38bdf8');
+    }
+  }
+
+  function handleTempHover(clientX, clientY) {
+    if (!canvas24h || !cachedTempPoints || !cachedTempMetrics || !tooltip24h) return;
+    const rect = canvas24h.getBoundingClientRect();
+    const xInCanvas = (clientX - rect.left) * (cachedTempMetrics.w / rect.width);
+    const { padLeft, plotW, mode } = cachedTempMetrics;
+
+    const xRel = xInCanvas - padLeft;
+    if (xRel < 0 || xRel > plotW) {
+      handleTempLeave();
+      return;
+    }
+
+    canvas24h.style.cursor = 'crosshair';
+    tooltip24h.classList.remove('peak-tooltip-active');
+
+    const ratio = Math.max(0, Math.min(1, xRel / plotW));
+    const idx = Math.min(cachedTempPoints.length - 1, Math.round(ratio * (cachedTempPoints.length - 1)));
+    activeHoverIdxTemp = idx;
+    drawTempChart(cachedTempPoints, mode);
+
+    const p = cachedTempPoints[idx];
+    let timeStr = p.time_label || '';
+    if (p.timestamp) {
+      const d = new Date(p.timestamp);
+      if (!isNaN(d.getTime())) {
+        if (mode === 'today') {
+          timeStr = d.toLocaleTimeString('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hour12: false });
+        } else {
+          const day = d.toLocaleDateString('en-CA', { timeZone: 'America/Toronto', weekday: 'short', month: 'short', day: 'numeric' });
+          const tm = d.toLocaleTimeString('en-CA', { timeZone: 'America/Toronto', hour: '2-digit', minute: '2-digit', hour12: false });
+          timeStr = `${day} ${tm}`;
+        }
+      }
+    }
+
+    const fmtC = v => (v == null ? '—' : `${Number(v).toFixed(1)} °C`);
+    const deltaHtml = (p.controller_temp_c != null && p.battery_temp_c != null)
+      ? `<div style="color: #cbd5e1; font-size: 10px;">ΔT (Ctrl − Batt): <strong>${(Number(p.controller_temp_c) - Number(p.battery_temp_c) >= 0 ? '+' : '')}${(Number(p.controller_temp_c) - Number(p.battery_temp_c)).toFixed(1)} °C</strong></div>`
+      : '';
+    const indoorHtml = p.indoor_temp_c != null
+      ? `<div style="color: #a78bfa; font-weight: 600;">🏠 Cabin Indoor: <strong>${fmtC(p.indoor_temp_c)}</strong></div>`
+      : '';
+    const outdoorHtml = p.outdoor_temp_c != null
+      ? `<div style="color: #94a3b8; font-weight: 600;">🌲 Outdoor: <strong>${fmtC(p.outdoor_temp_c)}</strong></div>`
+      : '';
+    const battVHtml = p.battery_voltage_v > 5
+      ? `<div style="color: #cbd5e1; font-size: 10px; margin-top: 2px;">🔋 Terminal: <strong>${Number(p.battery_voltage_v).toFixed(2)} V</strong> (~${p.battery_soc || 0}%)</div>`
+      : '';
+    const bmsHtml = p.bms_charge_cutoff
+      ? '<div style="margin-top: 4px; padding: 2px 6px; background: rgba(56, 189, 248, 0.22); border: 1px solid rgba(56, 189, 248, 0.7); border-radius: 4px; font-size: 10px; color: #bae6fd;">❄️ BMS Charge Cutoff Active</div>'
+      : '';
+
+    tooltip24h.innerHTML = `
+      <div style="font-weight: 700; color: #f8fafc; margin-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 2px;">🕒 ${timeStr}</div>
+      <div style="color: #f59e0b; font-weight: 600;">⚡ Controller: <strong>${fmtC(p.controller_temp_c)}</strong></div>
+      <div style="color: #38bdf8; font-weight: 600;">🔋 Battery RTS: <strong>${fmtC(p.battery_temp_c)}</strong></div>
+      ${deltaHtml}
+      ${indoorHtml}
+      ${outdoorHtml}
+      ${battVHtml}
+      ${bmsHtml}
+    `;
+
+    tooltip24h.style.display = 'block';
+    const tipX = clientX - rect.left;
+    const tipY = clientY - rect.top;
+    const maxTipX = Math.max(8, rect.width - 210);
+    if (tipX > rect.width * 0.55) {
+      tooltip24h.style.left = `${Math.max(8, tipX - 200)}px`;
+    } else {
+      tooltip24h.style.left = `${Math.min(maxTipX, tipX + 15)}px`;
+    }
+    tooltip24h.style.top = `${Math.max(10, tipY - 55)}px`;
+  }
+
+  function handleTempLeave() {
+    if (tooltip24h) {
+      tooltip24h.style.display = 'none';
+      tooltip24h.classList.remove('peak-tooltip-active');
+    }
+    if (activeHoverIdxTemp !== -1) {
+      activeHoverIdxTemp = -1;
+      if (cachedTempPoints) drawTempChart(cachedTempPoints, cachedTempMetrics ? cachedTempMetrics.mode : currentTimespan);
+    }
+  }
+
+  function setChartView(view) {
+    if (view !== 'solar' && view !== 'temps') return;
+    currentChartView = view;
+    activeHoverIdx24h = -1;
+    activeHoverIdxTemp = -1;
+    if (tooltip24h) tooltip24h.style.display = 'none';
+    try {
+      localStorage.setItem('renology_chart_view', view);
+    } catch (_) {}
+    document.querySelectorAll('.view-btn').forEach(btn => {
+      const isActive = (btn.dataset.view === view);
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+    renderHistoryTimespanChart();
+  }
+
+  document.querySelectorAll('.view-btn').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.preventDefault();
+      setChartView(btn.dataset.view);
+    });
+  });
+
+  if (currentChartView !== 'solar') {
+    document.querySelectorAll('.view-btn').forEach(btn => {
+      const isActive = (btn.dataset.view === currentChartView);
+      btn.classList.toggle('active', isActive);
+      btn.setAttribute('aria-selected', isActive ? 'true' : 'false');
+    });
+  }
+
   function handleUnifiedHistoryHover(clientX, clientY) {
+    if (currentChartView === 'temps') {
+      handleTempHover(clientX, clientY);
+      return;
+    }
     handle24hHover(clientX, clientY);
   }
 
   function handleUnifiedHistoryLeave() {
+    if (currentChartView === 'temps') {
+      handleTempLeave();
+      return;
+    }
     handle24hLeave();
   }
 
   function renderHistoryTimespanChart() {
     if (!historyData) return;
+
+    if (currentChartView === 'temps') {
+      if (elHistoryChartIcon) elHistoryChartIcon.textContent = '🌡️';
+      if (elHistoryChartLegend) elHistoryChartLegend.style.display = 'none';
+      if (elTempChartLegend) elTempChartLegend.style.display = 'flex';
+      if (currentTimespan === 'today') {
+        if (elHistoryChartTitle) elHistoryChartTitle.textContent = 'TEMPERATURES — TODAY (24H · 5M)';
+        if (elWindowTempLabel) elWindowTempLabel.textContent = '24-Hour Thermal Trend (5m intervals)';
+        drawTempChart(historyData.points_24h_5m || historyData.points_24h || [], 'today');
+      } else if (currentTimespan === 'week') {
+        if (elHistoryChartTitle) elHistoryChartTitle.textContent = 'TEMPERATURES — PAST 7 DAYS';
+        if (elWindowTempLabel) elWindowTempLabel.textContent = 'Past 7 Days Thermal Trend (15m buckets)';
+        drawTempChart(historyData.points_7d || [], 'week');
+      } else if (currentTimespan === 'month') {
+        if (elHistoryChartTitle) elHistoryChartTitle.textContent = 'TEMPERATURES — PAST 30 DAYS';
+        if (elWindowTempLabel) elWindowTempLabel.textContent = 'Past 30 Days Thermal Trend (3h buckets)';
+        drawTempChart(historyData.points_30d || [], 'month');
+      } else if (currentTimespan === 'quarter') {
+        if (elHistoryChartTitle) elHistoryChartTitle.textContent = 'TEMPERATURES — PAST 90 DAYS (QUARTER)';
+        if (elWindowTempLabel) elWindowTempLabel.textContent = 'Past 90 Days Thermal Trend (6h buckets)';
+        drawTempChart(historyData.points_90d || [], 'quarter');
+      } else if (currentTimespan === 'halfyear') {
+        if (elHistoryChartTitle) elHistoryChartTitle.textContent = 'TEMPERATURES — PAST 6 MONTHS';
+        if (elWindowTempLabel) elWindowTempLabel.textContent = 'Past 180 Days Thermal Trend (12h buckets)';
+        drawTempChart(historyData.points_180d || [], 'halfyear');
+      } else if (currentTimespan === 'year') {
+        if (elHistoryChartTitle) elHistoryChartTitle.textContent = 'TEMPERATURES — PAST 12 MONTHS';
+        if (elWindowTempLabel) elWindowTempLabel.textContent = 'Past 365 Days Thermal Trend (24h buckets)';
+        drawTempChart(historyData.points_365d || [], 'year');
+      }
+      return;
+    }
+
+    if (elHistoryChartIcon) elHistoryChartIcon.textContent = '📈';
+    if (elHistoryChartLegend) elHistoryChartLegend.style.display = 'flex';
+    if (elTempChartLegend) elTempChartLegend.style.display = 'none';
 
     if (elLegItemVolts) elLegItemVolts.style.display = 'flex';
     if (elLegItemPower) {

@@ -307,3 +307,54 @@ func TestHistory24hReplaysLFPBMSCutoffConsistently(t *testing.T) {
 		t.Fatalf("expected >=4 BMS cutoff buckets in Points24h, got %d", cutoffBuckets)
 	}
 }
+
+func TestHistoryPopulates5mAnd7dTemperatures(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStorage(dir)
+	if err != nil {
+		t.Fatalf("NewStorage failed: %v", err)
+	}
+	defer s.Close()
+
+	now := time.Now().UTC().Truncate(5 * time.Minute)
+	for i := 0; i < 6; i++ {
+		_ = s.Save(&models.Telemetry{
+			Timestamp:              now.Add(-time.Duration(i*5) * time.Minute),
+			MACAddress:             "60:98:66:F9:84:D6",
+			BatteryType:            "User (Custom)",
+			BatteryVoltage:         13.2,
+			BatteryTemperatureC:    4 + (i % 2),
+			ControllerTemperatureC: 7 + (i % 2),
+			ChargingStatus:         "Deactivated",
+		})
+	}
+
+	hist, err := s.GetHistory(now)
+	if err != nil {
+		t.Fatalf("GetHistory failed: %v", err)
+	}
+	if len(hist.Points24h5m) != 288 {
+		t.Fatalf("expected 288 5-minute points in Points24h5m, got %d", len(hist.Points24h5m))
+	}
+	found5m := 0
+	for _, p := range hist.Points24h5m {
+		if p.BatteryTempC != nil && p.ControllerTempC != nil {
+			found5m++
+			if *p.ControllerTempC <= *p.BatteryTempC {
+				t.Errorf("expected controller temp > battery temp, got ctrl=%.1f batt=%.1f", *p.ControllerTempC, *p.BatteryTempC)
+			}
+		}
+	}
+	if found5m < 5 {
+		t.Fatalf("expected >=5 populated 5-minute temperature buckets, got %d", found5m)
+	}
+	found7d := 0
+	for _, p := range hist.Points7d {
+		if p.BatteryTempC != nil && p.ControllerTempC != nil {
+			found7d++
+		}
+	}
+	if found7d < 1 {
+		t.Fatalf("expected populated temperature buckets in Points7d, got %d", found7d)
+	}
+}

@@ -1237,6 +1237,51 @@ html, body {
   box-shadow: 0 0 10px rgba(245, 158, 11, 0.4);
 }
 
+.chart-view-selector {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 8px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.view-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-family: var(--font-family);
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  user-select: none;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.view-btn:hover {
+  color: #f1f5f9;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.view-btn.active[data-view="solar"] {
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  font-weight: 700;
+}
+
+.view-btn.active[data-view="temps"] {
+  background: rgba(56, 189, 248, 0.22);
+  color: #7dd3fc;
+  border: 1px solid rgba(56, 189, 248, 0.6);
+  font-weight: 700;
+}
+
 
 .chart-container {
   position: relative;
@@ -1963,6 +2008,17 @@ html, body {
 
   .chart-header-row .card-header {
     width: 100%;
+  }
+
+  .chart-view-selector {
+    width: 100%;
+    justify-content: stretch;
+  }
+
+  .view-btn {
+    flex: 1 1 0;
+    padding: 7px 10px;
+    font-size: 12px;
   }
 
   .timespan-selector {
