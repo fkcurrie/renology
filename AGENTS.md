@@ -14,8 +14,8 @@
 - **Physical Edge Host**: Microsoft Surface Go 2 (fanless Intel Core m3-8100Y, 8GB RAM, Linux Mint 22, X11 `2400x1600` display).
 - **Public Cloud Hub**: Google Cloud Run (`solaria-solar` / `https://renology-952659886764.us-central1.run.app`, custom domain `solar.sfle.ca`).
 - **Power & Inverter Setup**:
-  - 100Ah LiFePO4 battery (~1,280 Wh storage capacity, 12V nominal).
-  - Dual 160W monocrystalline solar panels in series (~320W nominal, up to 100V string).
+  - Renogy 12V 170Ah LiFePO4 battery (`RNG-BATT-LFP-12-170`, ~2,176 Wh storage capacity, 12.8V nominal).
+  - 4 × 100W monocrystalline solar panels in 2S2P (~400W nominal, clipped at ~260W by the Rover 20A MPPT, ~44–46V Voc).
   - Voltworks 1000W Pure Sine Wave Inverter 12V DC to 110V/120V AC (CETL/CSA listed, compatible with LiFePO4 battery and Starlink).
   - HP3500Pro EasyWeather station at `192.168.0.163:8088`.
 
@@ -369,13 +369,13 @@ Off-grid solar installations are frequently situated behind mobile cellular hots
 
 ### 7.1 Voltworks 1000W Inverter Autonomy Card
 - **Hardware**: Voltworks 1000W Continuous / 2000W Surge Pure Sine Wave Inverter 12V DC to 110V/120V AC (CETL/CSA listed, built-in UL fuses, compatible with LiFePO4 battery and Starlink).
-- **Usable Energy Reserve**: Calculated against 100Ah LiFePO4 nominal capacity ($100\text{ Ah} \times 12.8\text{V} \approx 1,280\text{ Wh}$).
+- **Usable Energy Reserve**: Calculated against 170Ah LiFePO4 nominal capacity ($170\text{ Ah} \times 12.8\text{V} \approx 2,176\text{ Wh}$).
 - **Dynamic Autonomy Projections**:
-  - Starlink (RV/Cottage): 50W (~24.5 hrs on full reserve)
-  - Laptop & Phones: 45W (~27.0 hrs)
-  - 12V Cooler / Portable Fridge: 35W avg (~34.0 hrs)
-  - Cottage LED Lighting: 15W (~75.0 hrs)
-  - Inverter Tare Standby: 8W (~6.0 days)
+  - Starlink (RV/Cottage): 50W (~37.5 hrs on full reserve incl. 8W tare)
+  - Laptop & Phones: 45W (~41.0 hrs)
+  - 12V Cooler / Portable Fridge: 35W avg (~50.5 hrs)
+  - Cottage LED Lighting: 15W (~94.5 hrs)
+  - Inverter Tare Standby: 8W (~11.3 days)
 - **Headroom Indicator**: Real-time progress bar tracking total inverter capacity headroom (1000W continuous rating).
 
 ### 7.2 Dorset, Ontario Solar Ephemeris

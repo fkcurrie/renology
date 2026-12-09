@@ -51,14 +51,57 @@ func EstimateLFPSOC(voltageV float64) int {
 	return 100
 }
 
+// DefaultBatteryCapacityAh is the configured cottage LiFePO4 battery bank rating
+// (Renogy RNG-BATT-LFP-12-170: 12.8V 170Ah = 2,176 Wh).
+const (
+	DefaultBatteryCapacityAh = 170
+	NominalPackVoltageV      = 12.8
+)
+
+var configuredBankCapacityAh = DefaultBatteryCapacityAh
+
+// SetDefaultBankCapacityAh overrides the default bank capacity (in Ah) used by
+// LFPTracker and telemetry annotations (e.g. from -battery-ah CLI flag).
+func SetDefaultBankCapacityAh(ah int) {
+	if ah > 0 {
+		configuredBankCapacityAh = ah
+	}
+}
+
+// DefaultBankCapacityAh returns the currently configured bank capacity in Ah.
+func DefaultBankCapacityAh() int {
+	if configuredBankCapacityAh <= 0 {
+		return DefaultBatteryCapacityAh
+	}
+	return configuredBankCapacityAh
+}
+
+// DefaultBankCapacityWh returns the usable nominal energy (Wh) for the
+// configured 12.8V LiFePO4 battery bank.
+func DefaultBankCapacityWh() float64 {
+	return float64(DefaultBankCapacityAh()) * NominalPackVoltageV
+}
+
 // IsLFP reports whether the telemetry record represents a Lithium (LiFePO4)
-// battery bank.
+// battery bank, including Renogy Rover USER ("Custom", code 5) profiles
+// configured for LiFePO4 without lead-acid equalisation.
 func (t *Telemetry) IsLFP() bool {
 	if t == nil {
 		return false
 	}
-	bt := strings.ToLower(t.BatteryType)
-	return strings.Contains(bt, "lithium") || strings.Contains(bt, "lfp")
+	bt := strings.ToLower(strings.TrimSpace(t.BatteryType))
+	if strings.Contains(bt, "lithium") || strings.Contains(bt, "lfp") {
+		return true
+	}
+	if bt == "custom" || bt == "user" || (t.ControllerProfile != nil && t.ControllerProfile.BatteryTypeCode == 5) {
+		if t.ControllerProfile == nil {
+			return true
+		}
+		// Treat USER/Custom as LiFePO4 unless equalisation is explicitly enabled
+		// for lead-acid maintenance.
+		return t.ControllerProfile.EqualizeDurationMin == 0
+	}
+	return false
 }
 
 // EffectiveBatterySOC returns the stabilised LiFePO4 SOC estimate when

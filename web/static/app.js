@@ -3196,27 +3196,43 @@
           : `${targetSOC}<span class="unit">%</span>`;
       }
 
-      // 100Ah @ 12.8V Nominal LiFePO4 Battery = 1,280 Wh Total Capacity
-      const usableWh = Math.round((targetSOC / 100.0) * 1280);
+      // 170Ah @ 12.8V Nominal LiFePO4 Battery = 2,176 Wh Total Capacity (RNG-BATT-LFP-12-170)
+      const bankAh = Number(t.battery_capacity_ah) > 0 ? Number(t.battery_capacity_ah) : 170;
+      const bankTotalWh = Math.round(bankAh * 12.8);
+      const usableWh = Math.round((targetSOC / 100.0) * bankTotalWh);
+
+      function formatCutoffElapsed(sinceIso) {
+        if (!sinceIso) return '';
+        const ms = Date.now() - Date.parse(sinceIso);
+        if (!Number.isFinite(ms) || ms < 60000) return '';
+        const totalHrs = Math.floor(ms / 3600000);
+        if (totalHrs < 1) return `${Math.max(1, Math.floor(ms / 60000))}m`;
+        if (totalHrs < 24) return `${totalHrs}h`;
+        const d = Math.floor(totalHrs / 24);
+        const h = totalHrs % 24;
+        return h > 0 ? `${d}d ${h}h` : `${d}d`;
+      }
+      const cutoffDurTxt = bmsCutoff ? formatCutoffElapsed(t.bms_cutoff_since) : '';
+
       if (elGaugeCapacitySub) {
         if (bmsCutoff) {
           const anchorTxt = t.resting_anchor_v ? `${Number(t.resting_anchor_v).toFixed(1)}V rest` : 'pre-cutoff';
-          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · Held (${anchorTxt} · Rover ${roverSoc}%)`;
+          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est (${bankAh}Ah) · Held (${anchorTxt} · Rover ${roverSoc}%)`;
         } else if (hasLfpSoc && socSource === 'wh_bounded_charge') {
-          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · Wh-Bounded (Rover ${roverSoc}%)`;
+          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est (${bankAh}Ah) · Wh-Bounded (Rover ${roverSoc}%)`;
         } else if (hasLfpSoc && socSource === 'resting_ocv') {
-          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · Resting OCV (Rover ${roverSoc}%)`;
+          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est (${bankAh}Ah) · Resting OCV (Rover ${roverSoc}%)`;
         } else if (hasLfpSoc) {
-          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est · LFP Curve (Rover ${roverSoc}%)`;
+          elGaugeCapacitySub.textContent = `~${usableWh.toLocaleString()} Wh Est (${bankAh}Ah) · LFP Curve (Rover ${roverSoc}%)`;
         } else {
-          elGaugeCapacitySub.textContent = `${usableWh.toLocaleString()} Wh Stored (100Ah)`;
+          elGaugeCapacitySub.textContent = `${usableWh.toLocaleString()} Wh Stored (${bankAh}Ah)`;
         }
       }
 
       if (elGaugeSub) {
         const bv = Number(t.battery_voltage_v) || 0;
         if (bmsCutoff) {
-          elGaugeSub.textContent = '❄️ BMS CHARGE CUTOFF';
+          elGaugeSub.textContent = cutoffDurTxt ? `❄️ BMS CUTOFF · ${cutoffDurTxt}` : '❄️ BMS CHARGE CUTOFF';
           elGaugeSub.style.color = '#38bdf8';
         } else if (bv > 5 && bv <= 12.4) {
           elGaugeSub.textContent = 'CRITICAL LFP RESERVE';
@@ -3250,7 +3266,9 @@
       const bTemp = t.battery_temp_c !== undefined ? t.battery_temp_c : 20;
       if (elBattFreezeStatus) {
         if (bmsCutoff) {
-          elBattFreezeStatus.textContent = `❄️ BMS Charge Cutoff (${bTemp}°C probe)`;
+          elBattFreezeStatus.textContent = cutoffDurTxt
+            ? `❄️ BMS Cutoff · ${cutoffDurTxt} (${bTemp}°C probe)`
+            : `❄️ BMS Charge Cutoff (${bTemp}°C probe)`;
           elBattFreezeStatus.className = 'freeze-warn-tag';
         } else if (bTemp <= 0) {
           elBattFreezeStatus.textContent = '❄️ FREEZE LOCKOUT (≤0°C)';
@@ -3266,10 +3284,29 @@
       if (elBattHealthRating) {
         const prof = t.controller_profile;
         if (prof && prof.boost_v) {
-          elBattHealthRating.textContent = `PROFILE: ${prof.recognized_voltage_v || 12}V LFP (${Number(prof.boost_v).toFixed(1)}V Boost)`;
-          elBattHealthRating.title = `Verified Rover 0xE003–0xE012: ${prof.battery_type}, Sys=${prof.system_voltage_setting} (${prof.recognized_voltage_v}V), Boost=${Number(prof.boost_v).toFixed(1)}V (${prof.boost_duration_min || 0}m), Float=${Number(prof.float_v || 0).toFixed(1)}V, Over-Disch=${Number(prof.over_discharge_v || 0).toFixed(1)}V`;
+          const modeLabel = prof.battery_type_code === 5 ? 'USER' : (prof.battery_type_code === 4 ? 'LI' : (prof.battery_type || 'LFP'));
+          const health = String(prof.health_status || '').toLowerCase();
+          const tcTxt = prof.temp_comp_coeff != null
+            ? (prof.temp_comp_coeff === 0 ? '0mV (OFF)' : `-${prof.temp_comp_coeff}mV`)
+            : 'unread';
+          const warnTxt = Array.isArray(prof.health_warnings) && prof.health_warnings.length
+            ? ` | Warnings: ${prof.health_warnings.join('; ')}`
+            : ' | Verified optimal for 170Ah LiFePO4';
+
+          if (health === 'critical') {
+            elBattHealthRating.textContent = `🚨 ROVER ${modeLabel}: UNSAFE CONFIG`;
+            elBattHealthRating.style.color = '#ef4444';
+          } else if (health === 'suboptimal') {
+            elBattHealthRating.textContent = `⚠️ ROVER ${modeLabel}: Float ${Number(prof.float_v || 0).toFixed(1)}V`;
+            elBattHealthRating.style.color = '#f59e0b';
+          } else {
+            elBattHealthRating.textContent = `✅ ${modeLabel} · ${bankAh}Ah LFP (${Number(prof.boost_v).toFixed(1)}/${Number(prof.float_v || 0).toFixed(1)}V)`;
+            elBattHealthRating.style.color = '#10b981';
+          }
+          elBattHealthRating.title = `Rover 0xE002–0xE014: ${prof.battery_type}, Cap=${prof.nominal_capacity_ah || '--'}Ah, Sys=${prof.system_voltage_setting} (${prof.recognized_voltage_v}V), OVD=${Number(prof.over_voltage_v || 0).toFixed(1)}V, ChgLim=${Number(prof.charging_limit_v || 0).toFixed(1)}V, Boost=${Number(prof.boost_v).toFixed(1)}V (${prof.boost_duration_min || 0}m), Float=${Number(prof.float_v || 0).toFixed(1)}V, Eq=${prof.equalize_duration_min || 0}m/${prof.equalize_interval_days || 0}d, TempComp=${tcTxt}${warnTxt}`;
         } else {
-          elBattHealthRating.textContent = `HEALTH: 100% (${t.battery_type || 'LFP'})`;
+          elBattHealthRating.textContent = `HEALTH: 100% (${bankAh}Ah LFP)`;
+          elBattHealthRating.style.color = '';
         }
       }
 
@@ -3296,7 +3333,7 @@
       // Update Voltworks 1000W Inverter & Autonomy Hub
       if (elAutonomyUsableWh) elAutonomyUsableWh.textContent = `${usableWh.toLocaleString()} Wh`;
       if (elAutonomySocSub) {
-        elAutonomySocSub.textContent = `100Ah LiFePO4 • ~${targetSOC}% Est.${bmsCutoff ? ' (BMS Cutoff)' : ''}`;
+        elAutonomySocSub.textContent = `${bankAh}Ah LiFePO4 • ~${targetSOC}% Est.${bmsCutoff ? (cutoffDurTxt ? ` (BMS Cutoff ${cutoffDurTxt})` : ' (BMS Cutoff)') : ''}`;
       }
 
       function formatRuntime(hours) {

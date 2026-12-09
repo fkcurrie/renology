@@ -31,6 +31,8 @@ type Storage struct {
 	cachedHistoryTime     time.Time
 	cachedLongHistoryTime time.Time
 	lfpTracker            *models.LFPTracker
+	lastSavedTrackerState models.LFPTrackerState
+	lastSavedTrackerAt    time.Time
 	onSave                func(*models.Telemetry)
 }
 
@@ -47,7 +49,7 @@ func NewStorage(dir string) (*Storage, error) {
 		latestPath:   filepath.Join(dir, "latest_status.json"),
 		csvPath:      filepath.Join(dir, "renology_history.csv"),
 		rfSurveyPath: filepath.Join(dir, "rf_survey.csv"),
-		lfpTracker:   models.NewLFPTracker(models.NominalBankWh),
+		lfpTracker:   models.NewLFPTracker(models.DefaultBankCapacityWh()),
 	}
 
 	// Initialize SQLite engine with WAL mode and tables
@@ -70,26 +72,69 @@ func NewStorage(dir string) (*Storage, error) {
 	return s, nil
 }
 
-// seedLFPTracker replays up to 36 hours of recent SQLite telemetry so restarts
-// immediately recover the resting voltage anchor and any active BMS cutoff.
+// seedLFPTracker restores persisted tracker state (surviving multi-day BMS
+// cutoffs across restarts) or scans up to 10 days of SQLite telemetry on first
+// boot to reconstruct the true pre-cutoff resting anchor and BMS cutoff state.
 func (s *Storage) seedLFPTracker() {
 	if s.db == nil || s.lfpTracker == nil {
 		return
 	}
 	now := time.Now()
-	records, err := s.queryTelemetryRange(now.Add(-36*time.Hour), now.Add(time.Minute))
-	if err != nil || len(records) == 0 {
+	replayFrom := now.Add(-36 * time.Hour)
+	usedPersisted := false
+
+	if st, ok := s.loadTrackerStateSQL(); ok && !st.UpdatedAt.IsZero() && now.Sub(st.UpdatedAt) <= 30*24*time.Hour {
+		s.lfpTracker.RestoreState(st)
+		s.lastSavedTrackerState = st
+		s.lastSavedTrackerAt = st.UpdatedAt
+		replayFrom = st.UpdatedAt
+		usedPersisted = true
+	} else {
+		// Cold start with no persisted tracker state yet: seed from 10-minute
+		// sampled real rows over [now-10d, now-36h) first so multi-day BMS
+		// cutoffs recover their original pre-cutoff resting voltage anchor.
+		if older, err := s.queryTelemetrySeedSampled(now.Add(-10*24*time.Hour), replayFrom); err == nil {
+			for i := range older {
+				s.lfpTracker.Observe(&older[i])
+			}
+		}
+	}
+
+	records, err := s.queryTelemetryRange(replayFrom, now.Add(time.Minute))
+	if err != nil {
 		return
 	}
 	for i := range records {
+		if usedPersisted && !records[i].Timestamp.After(replayFrom) {
+			continue
+		}
 		s.lfpTracker.Observe(&records[i])
 	}
-	last := records[len(records)-1]
-	s.cachedLatest = &last
-	if last.BMSChargeCutoff {
-		log.Printf("[Storage] Reconstructed active BMS Charge Cutoff from 36h history (held ~%d%% from %.1fV rest; live %.1fV)",
-			*last.BatteryLFPSOC, last.RestingAnchorV, last.BatteryVoltage)
+
+	snap := s.lfpTracker.SnapshotState()
+	if snap.HasAnchor || snap.BMSCutoff {
+		_ = s.saveTrackerStateSQL(snap)
+		s.lastSavedTrackerState = snap
+		s.lastSavedTrackerAt = now
 	}
+
+	if len(records) > 0 {
+		last := records[len(records)-1]
+		s.cachedLatest = &last
+		if last.BMSChargeCutoff && last.BatteryLFPSOC != nil {
+			log.Printf("[Storage] Reconstructed active BMS Charge Cutoff (held ~%d%% from %.1fV rest; since %s; live %.1fV)",
+				*last.BatteryLFPSOC, last.RestingAnchorV, last.BMSCutoffSince, last.BatteryVoltage)
+		}
+	}
+}
+
+func trackerStateChanged(a, b models.LFPTrackerState) bool {
+	return a.HasAnchor != b.HasAnchor ||
+		a.AnchorSOC != b.AnchorSOC ||
+		a.AnchorV != b.AnchorV ||
+		!a.AnchorAt.Equal(b.AnchorAt) ||
+		a.BMSCutoff != b.BMSCutoff ||
+		!a.BMSCutoffSince.Equal(b.BMSCutoffSince)
 }
 
 // Close gracefully closes the SQLite database connection and checkpoints WAL.
@@ -115,6 +160,14 @@ func (s *Storage) Save(t *models.Telemetry) error {
 	// updating caches, latest_status.json, and alert callbacks.
 	if s.lfpTracker != nil && t.BatterySOCSource == "" {
 		s.lfpTracker.Observe(t)
+		snap := s.lfpTracker.SnapshotState()
+		if (snap.HasAnchor || snap.BMSCutoff) &&
+			(trackerStateChanged(snap, s.lastSavedTrackerState) || time.Since(s.lastSavedTrackerAt) >= 15*time.Minute) {
+			if err := s.saveTrackerStateSQL(snap); err == nil {
+				s.lastSavedTrackerState = snap
+				s.lastSavedTrackerAt = time.Now()
+			}
+		}
 	}
 
 	// Update fast in-memory latest telemetry snapshot

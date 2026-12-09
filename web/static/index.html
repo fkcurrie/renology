@@ -98,7 +98,7 @@
       </div>
 
       <div class="pf-svg-wrap">
-        <svg id="powerFlowSvg" class="pf-svg" viewBox="0 0 1160 112" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animated electrical power flow from Solar Array through Renogy Rover MPPT to 100Ah LiFePO4 Battery and Voltworks 1000W Inverter">
+        <svg id="powerFlowSvg" class="pf-svg" viewBox="0 0 1160 112" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Animated electrical power flow from Solar Array through Renogy Rover MPPT to 170Ah LiFePO4 Battery and Voltworks 1000W Inverter">
           <!-- Conduit 1: Solar Array -> Rover MPPT -->
           <g id="pfConduitPv" class="pf-conduit state-idle tone-muted">
             <line class="pf-rail" x1="202" y1="58" x2="321" y2="58" />
@@ -158,7 +158,7 @@
             <text id="pfMpptSub" class="pf-node-sub" x="96" y="81" text-anchor="middle">RNG-CTRL-RVR20</text>
           </g>
 
-          <!-- Node 3: 100Ah LiFePO4 Battery -->
+          <!-- Node 3: 170Ah LiFePO4 Battery -->
           <g id="pfNodeBatt" class="pf-node tone-normal" role="button" tabindex="0" aria-pressed="false" transform="translate(643, 8)">
             <rect class="pf-node-bg" x="0" y="0" width="192" height="96" rx="11" />
             <!-- Vector Battery with Dynamic Fill -->
@@ -167,7 +167,7 @@
               <rect x="4" y="10" width="20" height="28" rx="3" fill="rgba(15,23,42,0.85)" stroke="currentColor" stroke-width="1.7" />
               <rect id="pfBattFillRect" x="6.5" y="15" width="15" height="20" rx="1.5" fill="#10b981" />
             </g>
-            <text class="pf-node-title" x="55" y="27">100Ah LFP</text>
+            <text class="pf-node-title" x="55" y="27">170Ah LFP</text>
             <text id="pfBattPrimary" class="pf-node-primary" x="55" y="52">--%</text>
             <text id="pfBattSub" class="pf-node-sub" x="96" y="81" text-anchor="middle">--.-V · STORAGE</text>
           </g>
@@ -234,7 +234,7 @@
             <div class="gauge-status-sub" id="gaugeStatusSub">FULLY CHARGED</div>
           </div>
         </div>
-        <div class="gauge-capacity-sub" id="gaugeCapacitySub">1,280 Wh Stored (100Ah)</div>
+        <div class="gauge-capacity-sub" id="gaugeCapacitySub">2,176 Wh Stored (170Ah)</div>
 
         <div class="metrics-row">
           <div class="metric-item">
@@ -450,10 +450,10 @@
         <div class="autonomy-battery-banner">
           <div class="autonomy-banner-left">
             <span class="autonomy-banner-label">USABLE BATTERY RESERVE</span>
-            <span class="autonomy-banner-wh" id="autonomyUsableWh">1,280 Wh</span>
+            <span class="autonomy-banner-wh" id="autonomyUsableWh">2,176 Wh</span>
           </div>
           <div class="autonomy-banner-right">
-            <span class="autonomy-subtag" id="autonomySocSub">100Ah LiFePO4 • 100% Full</span>
+            <span class="autonomy-subtag" id="autonomySocSub">170Ah LiFePO4 • 100% Full</span>
           </div>
         </div>
 
@@ -471,27 +471,27 @@
               <tr>
                 <td><span class="appliance-icon">🛰️</span> Starlink (RV/Cottage)</td>
                 <td class="text-center"><span class="load-badge">50W</span></td>
-                <td class="text-right"><strong class="runtime-val" id="runStarlink">~24.5 hrs</strong></td>
+                <td class="text-right"><strong class="runtime-val" id="runStarlink">~37.5 hrs</strong></td>
               </tr>
               <tr>
                 <td><span class="appliance-icon">💻</span> Laptop & Phones</td>
                 <td class="text-center"><span class="load-badge">45W</span></td>
-                <td class="text-right"><strong class="runtime-val" id="runLaptop">~27.0 hrs</strong></td>
+                <td class="text-right"><strong class="runtime-val" id="runLaptop">~41.0 hrs</strong></td>
               </tr>
               <tr>
                 <td><span class="appliance-icon">🧊</span> 12V Cooler / Fridge</td>
                 <td class="text-center"><span class="load-badge">35W avg</span></td>
-                <td class="text-right"><strong class="runtime-val" id="runFridge">~34.0 hrs</strong></td>
+                <td class="text-right"><strong class="runtime-val" id="runFridge">~50.5 hrs</strong></td>
               </tr>
               <tr>
                 <td><span class="appliance-icon">💡</span> Cottage LED Lighting</td>
                 <td class="text-center"><span class="load-badge">15W</span></td>
-                <td class="text-right"><strong class="runtime-val" id="runLights">~75.0 hrs</strong></td>
+                <td class="text-right"><strong class="runtime-val" id="runLights">~94.5 hrs</strong></td>
               </tr>
               <tr>
                 <td><span class="appliance-icon">⏱️</span> Inverter Standby (Tare)</td>
                 <td class="text-center"><span class="load-badge">8W</span></td>
-                <td class="text-right"><strong class="runtime-val highlight-time" id="runStandby">~6.0 Days</strong></td>
+                <td class="text-right"><strong class="runtime-val highlight-time" id="runStandby">~11.3 Days</strong></td>
               </tr>
             </tbody>
           </table>

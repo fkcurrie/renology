@@ -41,7 +41,7 @@ Renology embraces a decoupled edge-and-cloud architecture designed for remote re
 ### 2.5 Human-Machine Interface (HMI) Philosophy
 The dashboard is engineered for high visibility, zero glare, and rapid glanceability:
 - **Dark Automotive Aesthetic**: High-contrast, anti-glare dark palette (`#0b0f19` canvas, `#111827` panels) tailored for 24/7 kiosk operation on the Surface Go 2 display in bright sunlight and dark cabin nights.
-- **Physical Dial & Speedometer**: Analog-style 270° automotive fuel gauge representing the 100Ah (1,280 Wh) LiFePO4 battery tank and a 180° solar power speedometer tracking the 320W dual-panel array (up to 100V string voltage).
+- **Physical Dial & Speedometer**: Analog-style 270° automotive fuel gauge representing the 170Ah (2,176 Wh) LiFePO4 battery tank and a 180° solar power speedometer tracking the 400W (4×100W 2S2P) array (up to 100V string voltage).
 - **Voltworks 1000W Inverter Autonomy**: Real-time modeling of continuous off-grid loads (Starlink at 50W, laptop/phones at 45W, 12V cooler at 35W, cabin lighting at 15W, and 8W tare standby) against battery reserve and solar input.
 - **Diurnal Solar Context & Peak Generation**:
   - Dorset, Ontario solar ephemeris: Official NOAA astronomical calculation rendering vertical amber/orange datum lines for sunrise and sunset.

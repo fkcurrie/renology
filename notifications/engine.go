@@ -37,27 +37,30 @@ type Engine struct {
 	syncPush     bool
 	loc          *time.Location
 
-	mu                   sync.Mutex
-	cfg                  AlertConfig
-	batteryState         int // 0=normal, 1=warning, 2=critical
-	freezeState          int // 0=normal, 1=warning, 2=critical
-	bmsCutoffActive      bool
-	activeFaultCode      uint32
-	bleOffline           bool
-	cameraOffline        bool
-	lastFreshTelemetryAt time.Time
-	lastCameraSeenAt     time.Time
-	lastRuleFiredAt      map[string]time.Time
-	latestTelemetry      *models.Telemetry
-	latestHistory        *models.HistoryResponse
-	latestWeather        *WeatherContext
-	daily                dailyRollup
-	sunupSentDate        string
-	sundownSentDate      string
-	dailySummarySentDate string
-	harvestAnomalySince  time.Time
-	harvestAnomalyActive bool
-	pushWG               sync.WaitGroup
+	mu                     sync.Mutex
+	cfg                    AlertConfig
+	batteryState           int // 0=normal, 1=warning, 2=critical
+	freezeState            int // 0=normal, 1=warning, 2=critical
+	bmsCutoffActive        bool
+	bmsCutoffWarmStallSent bool
+	roverProfileWarnActive bool
+	roverProfileWarnSig    string
+	activeFaultCode        uint32
+	bleOffline             bool
+	cameraOffline          bool
+	lastFreshTelemetryAt   time.Time
+	lastCameraSeenAt       time.Time
+	lastRuleFiredAt        map[string]time.Time
+	latestTelemetry        *models.Telemetry
+	latestHistory          *models.HistoryResponse
+	latestWeather          *WeatherContext
+	daily                  dailyRollup
+	sunupSentDate          string
+	sundownSentDate        string
+	dailySummarySentDate   string
+	harvestAnomalySince    time.Time
+	harvestAnomalyActive   bool
+	pushWG                 sync.WaitGroup
 }
 
 const minRuleRefireCooldown = 5 * time.Minute
@@ -145,7 +148,15 @@ func (e *Engine) hydrateStateFromStore(ctx context.Context) {
 						e.freezeState = 1
 					case "bms_charge_cutoff":
 						e.bmsCutoffActive = true
+					case "bms_cutoff_warm_stall":
+						e.bmsCutoffActive = true
+						e.bmsCutoffWarmStallSent = true
 					}
+				}
+			case CategoryFault:
+				if n.RuleKey == "rover_profile_warning" && !e.roverProfileWarnActive {
+					e.roverProfileWarnActive = true
+					e.roverProfileWarnSig = n.Body
 				}
 			case CategoryLink:
 				if !seenBLE && (n.RuleKey == "ble_offline" || n.RuleKey == "ble_restored") {
@@ -375,29 +386,52 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 		}
 	}
 
-	// 0. BMS Charge-FET Cutoff transition (e.g. cold internal LiFePO4 BMS
-	// locking out charging, causing −0.6V body-diode drop at rest and 14.3V
-	// open-circuit Boost at 0W in daylight).
+	// 0. BMS Charge-FET Cutoff transition & warm-stall hint (e.g. cold internal
+	// LiFePO4 BMS locking out charging, causing −0.6V body-diode drop at rest
+	// and open-circuit Boost/Floating at 0W in daylight).
 	if t.BatteryVoltage > 5.0 && t.IsLFP() {
-		if t.BMSChargeCutoff && !e.bmsCutoffActive && e.canFireLocked("bms_charge_cutoff", now) {
-			e.bmsCutoffActive = true
-			e.lastRuleFiredAt["bms_charge_cutoff"] = now
-			effSOC, _ := t.EffectiveBatterySOC()
-			reason := fallbackStr(t.BMSCutoffReason, "Internal LiFePO4 BMS opened its Charge MOSFET")
-			body := fmt.Sprintf("%s. Holding estimated reserve at ~%d%% (pre-cutoff rest %.1fV; live terminal %.2fV · probe %d°C). Charging will resume automatically once cells warm up.",
-				reason, effSOC, t.RestingAnchorV, t.BatteryVoltage, t.BatteryTemperatureC)
-			pending = append(pending, Notification{
-				Timestamp: now,
-				Category:  CategoryFreeze,
-				Severity:  SeverityWarning,
-				RuleKey:   "bms_charge_cutoff",
-				Title:     fmt.Sprintf("❄️ BMS Charge Cutoff Active (~%d%% Held)", effSOC),
-				Body:      body,
-				URL:       "/",
-				Tag:       "renology-freeze-guard",
-			})
-		} else if !t.BMSChargeCutoff && e.bmsCutoffActive {
+		if t.BMSChargeCutoff {
+			if !e.bmsCutoffActive && e.canFireLocked("bms_charge_cutoff", now) {
+				e.bmsCutoffActive = true
+				e.lastRuleFiredAt["bms_charge_cutoff"] = now
+				effSOC, _ := t.EffectiveBatterySOC()
+				reason := fallbackStr(t.BMSCutoffReason, "Internal LiFePO4 BMS opened its Charge MOSFET")
+				body := fmt.Sprintf("%s. Holding estimated reserve at ~%d%% (pre-cutoff rest %.1fV; live terminal %.2fV · probe %d°C). Charging will resume automatically once cells warm up.",
+					reason, effSOC, t.RestingAnchorV, t.BatteryVoltage, t.BatteryTemperatureC)
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryFreeze,
+					Severity:  SeverityWarning,
+					RuleKey:   "bms_charge_cutoff",
+					Title:     fmt.Sprintf("❄️ BMS Charge Cutoff Active (~%d%% Held)", effSOC),
+					Body:      body,
+					URL:       "/",
+					Tag:       "renology-freeze-guard",
+				})
+			} else if !e.bmsCutoffWarmStallSent && t.BMSCutoffSince != "" && t.BatteryTemperatureC >= 5 && e.canFireLocked("bms_cutoff_warm_stall", now) {
+				if sinceTS, err := time.Parse(time.RFC3339, t.BMSCutoffSince); err == nil {
+					if dur := now.Sub(sinceTS); dur >= 48*time.Hour {
+						e.bmsCutoffActive = true
+						e.bmsCutoffWarmStallSent = true
+						e.lastRuleFiredAt["bms_cutoff_warm_stall"] = now
+						effSOC, _ := t.EffectiveBatterySOC()
+						durLabel := formatCutoffDuration(dur)
+						pending = append(pending, Notification{
+							Timestamp: now,
+							Category:  CategoryFreeze,
+							Severity:  SeverityWarning,
+							RuleKey:   "bms_cutoff_warm_stall",
+							Title:     fmt.Sprintf("⚠️ BMS Lockout Stalled (%s at %d°C)", durLabel, t.BatteryTemperatureC),
+							Body:      fmt.Sprintf("170Ah LiFePO4 BMS has refused charge for %s despite battery probe reading %d°C (~%d%% held from %.1fV rest). Core cells may still be warming (21 kg thermal mass) or the BMS may need an on-site warm-up and disconnect reset.", durLabel, t.BatteryTemperatureC, effSOC, t.RestingAnchorV),
+							URL:       "/",
+							Tag:       "renology-freeze-guard",
+						})
+					}
+				}
+			}
+		} else if e.bmsCutoffActive {
 			e.bmsCutoffActive = false
+			e.bmsCutoffWarmStallSent = false
 			if cfg.NotifyRecovery && e.canFireLocked("bms_cutoff_cleared", now) {
 				e.lastRuleFiredAt["bms_cutoff_cleared"] = now
 				effSOC, _ := t.EffectiveBatterySOC()
@@ -410,6 +444,53 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 					Body:      fmt.Sprintf("LiFePO4 BMS Charge MOSFET re-closed at %.2fV (~%d%% LFP · Solar %dW · Battery %d°C).", t.BatteryVoltage, effSOC, t.PVPower, t.BatteryTemperatureC),
 					URL:       "/",
 					Tag:       "renology-freeze-guard",
+				})
+			}
+		}
+	}
+
+	// 0b. Rover LFP Controller Profile Health Guard (0xE002–0xE014):
+	// Single non-banking warning if unsafe Temp Comp, Equalisation, or high Float is detected.
+	if t.ControllerProfile != nil && t.IsLFP() {
+		profCopy := *t.ControllerProfile
+		status, warns := profCopy.EvaluateLFPHealth()
+		if len(warns) > 0 {
+			body := fmt.Sprintf("Rover %s (%s): %s.", fallbackStr(t.Model, "MPPT"), profCopy.BatteryType, strings.Join(warns, "; "))
+			if (!e.roverProfileWarnActive || e.roverProfileWarnSig != body) && e.canFireLocked("rover_profile_warning", now) {
+				e.roverProfileWarnActive = true
+				e.roverProfileWarnSig = body
+				e.lastRuleFiredAt["rover_profile_warning"] = now
+				sev := SeverityWarning
+				title := "⚠️ Rover LFP Profile Suboptimal"
+				if status == "critical" {
+					sev = SeverityCritical
+					title = "🚨 Unsafe Rover LFP Configuration"
+				}
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryFault,
+					Severity:  sev,
+					RuleKey:   "rover_profile_warning",
+					Title:     title,
+					Body:      body,
+					URL:       "/",
+					Tag:       "renology-rover-profile",
+				})
+			}
+		} else if e.roverProfileWarnActive {
+			e.roverProfileWarnActive = false
+			e.roverProfileWarnSig = ""
+			if cfg.NotifyRecovery && e.canFireLocked("rover_profile_optimal", now) {
+				e.lastRuleFiredAt["rover_profile_optimal"] = now
+				pending = append(pending, Notification{
+					Timestamp: now,
+					Category:  CategoryFault,
+					Severity:  SeverityRecovery,
+					RuleKey:   "rover_profile_optimal",
+					Title:     "🛡️ Rover LFP Profile Optimal",
+					Body:      fmt.Sprintf("Rover %s (%s · Boost %.1fV/%dm · Float %.1fV · TempComp 0) verified safe for 170Ah LiFePO4.", fallbackStr(t.Model, "MPPT"), profCopy.BatteryType, profCopy.BoostV, profCopy.BoostDurationMin, profCopy.FloatV),
+					URL:       "/",
+					Tag:       "renology-rover-profile",
 				})
 			}
 		}
@@ -446,7 +527,7 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 					Severity:  SeverityCritical,
 					RuleKey:   "battery_critical",
 					Title:     fmt.Sprintf("🪫 Critical Battery: %.2fV (%d%%)", t.BatteryVoltage, effSOC),
-					Body:      fmt.Sprintf("100Ah LiFePO4 bank is critically low (%.2fV · %s · Solar %dW). Risk of BMS cutoff — reduce load immediately.", t.BatteryVoltage, socLabel, t.PVPower),
+					Body:      fmt.Sprintf("170Ah LiFePO4 bank is critically low (%.2fV · %s · Solar %dW). Risk of BMS cutoff — reduce load immediately.", t.BatteryVoltage, socLabel, t.PVPower),
 					URL:       "/",
 					Tag:       "renology-battery-soc",
 				})
@@ -461,7 +542,7 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 					Severity:  SeverityWarning,
 					RuleKey:   "battery_low",
 					Title:     fmt.Sprintf("🔋 Low Battery Warning: %.2fV (%d%%)", t.BatteryVoltage, effSOC),
-					Body:      fmt.Sprintf("100Ah LiFePO4 bank dropped to %.2fV (%s · Solar %dW · %s).", t.BatteryVoltage, socLabel, t.PVPower, fallbackStr(t.ChargingStatus, "Standby")),
+					Body:      fmt.Sprintf("170Ah LiFePO4 bank dropped to %.2fV (%s · Solar %dW · %s).", t.BatteryVoltage, socLabel, t.PVPower, fallbackStr(t.ChargingStatus, "Standby")),
 					URL:       "/",
 					Tag:       "renology-battery-soc",
 				})
@@ -476,7 +557,7 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 					Severity:  SeverityRecovery,
 					RuleKey:   "battery_recovered",
 					Title:     fmt.Sprintf("✅ Battery Recovered: %.2fV (%d%%)", t.BatteryVoltage, effSOC),
-					Body:      fmt.Sprintf("100Ah LiFePO4 bank recharged to %.2fV (%s · Solar %dW).", t.BatteryVoltage, socLabel, t.PVPower),
+					Body:      fmt.Sprintf("170Ah LiFePO4 bank recharged to %.2fV (%s · Solar %dW).", t.BatteryVoltage, socLabel, t.PVPower),
 					URL:       "/",
 					Tag:       "renology-battery-soc",
 				})
@@ -832,6 +913,22 @@ func formatShortDuration(d time.Duration) string {
 		return fmt.Sprintf("%dh", hrs)
 	}
 	return fmt.Sprintf("%dh %dm", hrs, rem)
+}
+
+func formatCutoffDuration(d time.Duration) string {
+	if d < 0 {
+		d = 0
+	}
+	hrs := int(d.Hours())
+	if hrs < 24 {
+		return fmt.Sprintf("%dh", hrs)
+	}
+	days := hrs / 24
+	remH := hrs % 24
+	if remH == 0 {
+		return fmt.Sprintf("%dd", days)
+	}
+	return fmt.Sprintf("%dd %dh", days, remH)
 }
 
 func fallbackStr(s, def string) string {

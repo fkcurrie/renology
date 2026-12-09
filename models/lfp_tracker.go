@@ -10,8 +10,9 @@ import (
 )
 
 const (
-	// NominalBankWh is the usable nominal energy of the 100Ah 12.8V LiFePO4 bank.
-	NominalBankWh = 1280.0
+	// NominalBankWh is the usable nominal energy of the 170Ah 12.8V LiFePO4 bank
+	// (Renogy RNG-BATT-LFP-12-170 = 2,176 Wh).
+	NominalBankWh = 2176.0
 
 	// BatterySOCSource values surfaced on Telemetry.BatterySOCSource.
 	SOCSourceRestingOCV      = "resting_ocv"
@@ -86,13 +87,68 @@ type LFPTracker struct {
 	floatHighSince        time.Time
 }
 
+// LFPTrackerState captures the durable resting anchor and BMS cutoff state so
+// restarts across multi-day winter cutoffs preserve the original pre-cutoff
+// resting voltage rather than re-anchoring on diode-dropped readings.
+type LFPTrackerState struct {
+	HasAnchor       bool      `json:"has_anchor"`
+	AnchorSOC       int       `json:"anchor_soc"`
+	AnchorV         float64   `json:"anchor_v"`
+	AnchorAt        time.Time `json:"anchor_at,omitempty"`
+	LastSOC         int       `json:"last_soc"`
+	BMSCutoff       bool      `json:"bms_cutoff"`
+	BMSCutoffSince  time.Time `json:"bms_cutoff_since,omitempty"`
+	BMSCutoffReason string    `json:"bms_cutoff_reason,omitempty"`
+	BMSCutoffDiodeV float64   `json:"bms_cutoff_diode_v,omitempty"`
+	UpdatedAt       time.Time `json:"updated_at,omitempty"`
+}
+
 // NewLFPTracker constructs a new tracker for a bank of nominalWh capacity
-// (defaults to NominalBankWh = 1280 Wh for a 100Ah 12.8V LiFePO4 pack).
+// (defaults to DefaultBankCapacityWh() = 2,176 Wh for the 170Ah 12.8V pack).
 func NewLFPTracker(nominalWh float64) *LFPTracker {
 	if nominalWh <= 0 {
-		nominalWh = NominalBankWh
+		nominalWh = DefaultBankCapacityWh()
 	}
 	return &LFPTracker{nominalWh: nominalWh}
+}
+
+// SnapshotState returns a serialisable snapshot of durable anchor and BMS
+// cutoff state for persistence in SQLite.
+func (tr *LFPTracker) SnapshotState() LFPTrackerState {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	var upd time.Time
+	if tr.hasPrev {
+		upd = tr.prev.Timestamp
+	}
+	return LFPTrackerState{
+		HasAnchor:       tr.hasAnchor,
+		AnchorSOC:       tr.anchorSOC,
+		AnchorV:         tr.anchorV,
+		AnchorAt:        tr.anchorAt,
+		LastSOC:         tr.lastSOC,
+		BMSCutoff:       tr.bmsCutoff,
+		BMSCutoffSince:  tr.bmsCutoffSince,
+		BMSCutoffReason: tr.bmsCutoffReason,
+		BMSCutoffDiodeV: tr.bmsCutoffDiodeV,
+		UpdatedAt:       upd,
+	}
+}
+
+// RestoreState hydrates the tracker from a persisted SQLite state snapshot
+// before replaying newer telemetry records.
+func (tr *LFPTracker) RestoreState(st LFPTrackerState) {
+	tr.mu.Lock()
+	defer tr.mu.Unlock()
+	tr.hasAnchor = st.HasAnchor
+	tr.anchorSOC = st.AnchorSOC
+	tr.anchorV = st.AnchorV
+	tr.anchorAt = st.AnchorAt
+	tr.lastSOC = st.LastSOC
+	tr.bmsCutoff = st.BMSCutoff
+	tr.bmsCutoffSince = st.BMSCutoffSince
+	tr.bmsCutoffReason = st.BMSCutoffReason
+	tr.bmsCutoffDiodeV = st.BMSCutoffDiodeV
 }
 
 // Observe ingests a single chronological telemetry snapshot, updates the
@@ -231,19 +287,33 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 			tr.openCircuitBoostSince = time.Time{}
 		}
 
-		// Signature C: Instantaneous collapse from open-circuit Boost (>=14.0V at 0W) down to
+		// Signature C: Instantaneous collapse from open-circuit Boost (>=14.0V at 0W)
+		// or USER-mode open-circuit Floating (>=13.3V at 0W, drop >=0.75V) down to
 		// body-diode voltage (<=12.5V) within <=16 min as afternoon PV dims.
 		if !tr.bmsCutoff && tr.hasPrev && rawDt > 0 && rawDt <= cutoffStepMaxGap &&
-			tr.prev.BatteryVoltage >= 14.0 && tr.prev.PVPower <= 1 && tr.prev.BatteryCurrent <= 0.05 &&
+			tr.prev.PVPower <= 1 && tr.prev.BatteryCurrent <= 0.05 &&
 			t.BatteryVoltage <= 12.5 && t.PVPower <= 1 {
-			tr.enterBMSCutoff(ts, t.BatteryVoltage,
-				fmt.Sprintf("BMS charge cutoff active (%.1fV Boost collapsed to %.1fV diode drop)", tr.prev.BatteryVoltage, t.BatteryVoltage))
+			prevBoostCollapse := tr.prev.BatteryVoltage >= 14.0
+			prevFloatCollapse := strings.EqualFold(tr.prev.ChargingStatus, "Floating") &&
+				tr.prev.BatteryVoltage >= 13.3 && (tr.prev.BatteryVoltage-t.BatteryVoltage) >= 0.75 &&
+				tr.realChargeTodayWh < 20 && t.PowerGenerationTodayWh < 20
+			if prevBoostCollapse || prevFloatCollapse {
+				stage := tr.prev.ChargingStatus
+				if stage == "" {
+					stage = "Boost"
+				}
+				tr.enterBMSCutoff(ts, t.BatteryVoltage,
+					fmt.Sprintf("BMS charge cutoff active (%.1fV %s collapsed to %.1fV diode drop)", tr.prev.BatteryVoltage, stage, t.BatteryVoltage))
+			}
 		}
 	} else {
 		// Refresh cutoff reason and track diode floor when transitioning between daytime
-		// open-circuit Boost (14.3V) and nighttime body-diode drop (12.3V).
+		// open-circuit Boost/Floating (14.2–14.4V or 13.4V USER Float) and nighttime
+		// body-diode drop (12.2–12.3V).
 		if isOpenCircuitBoost {
 			tr.bmsCutoffReason = fmt.Sprintf("BMS charge cutoff active (open-circuit %.1fV Boost at 0W)", t.BatteryVoltage)
+		} else if isOpenCircuitFloatSample(t) {
+			tr.bmsCutoffReason = fmt.Sprintf("BMS charge cutoff active (open-circuit %.1fV Floating at 0W)", t.BatteryVoltage)
 		} else if isResting && t.BatteryVoltage <= 12.8 {
 			if tr.bmsCutoffDiodeV == 0 {
 				tr.bmsCutoffDiodeV = t.BatteryVoltage
@@ -360,9 +430,10 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 			maxSOC = 100
 		}
 
-		// Genuine full-charge detection: Floating at >=13.5V (or sustained absorption >=13.8V
-		// after real harvest >= 30 Wh) confirms the bank actually reached full charge.
-		isTrueFull := (strings.EqualFold(t.ChargingStatus, "Floating") && t.BatteryVoltage >= 13.5) ||
+		// Genuine full-charge detection: Floating at >=13.35V (supporting USER mode
+		// 13.4V Float) after real harvest/current, or sustained absorption >=13.8V
+		// after real harvest >= 30 Wh confirms the bank actually reached full charge.
+		isTrueFull := (strings.EqualFold(t.ChargingStatus, "Floating") && t.BatteryVoltage >= 13.35 && (tr.realChargeTodayWh >= 30 || t.BatteryCurrent > 0.05 || t.BatteryVoltage >= 13.5)) ||
 			(t.BatteryVoltage >= 13.8 && tr.realChargeTodayWh >= 30 && t.BatteryCurrent > 0 && t.BatteryCurrent <= 1.5)
 		if isTrueFull {
 			if tr.floatHighSince.IsZero() {
@@ -403,11 +474,18 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 	socVal := estSOC
 	t.BatteryLFPSOC = &socVal
 	t.BatterySOCSource = source
+	if t.BatteryCapacityAh <= 0 {
+		t.BatteryCapacityAh = int(math.Round(tr.nominalWh / NominalPackVoltageV))
+	}
 	t.BMSChargeCutoff = tr.bmsCutoff
 	if tr.bmsCutoff {
 		t.BMSCutoffReason = tr.bmsCutoffReason
+		if !tr.bmsCutoffSince.IsZero() {
+			t.BMSCutoffSince = tr.bmsCutoffSince.UTC().Format(time.RFC3339)
+		}
 	} else {
 		t.BMSCutoffReason = ""
+		t.BMSCutoffSince = ""
 	}
 	if tr.hasAnchor {
 		t.RestingAnchorV = math.Round(tr.anchorV*100) / 100
@@ -489,6 +567,13 @@ func isOpenCircuitBoostSample(t *Telemetry) bool {
 	}
 	cs := strings.ToLower(strings.TrimSpace(t.ChargingStatus))
 	return (cs == "boost" || cs == "equalizing" || cs == "mppt") && t.PVVoltage >= 18.0
+}
+
+func isOpenCircuitFloatSample(t *Telemetry) bool {
+	if t.BatteryVoltage < 13.2 || t.BatteryCurrent > 0.05 || t.PVPower > 1 || t.PVVoltage < 18.0 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(t.ChargingStatus), "Floating")
 }
 
 func hasTempContext(t *Telemetry) bool {

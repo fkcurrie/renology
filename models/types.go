@@ -1,6 +1,9 @@
 package models
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // ChargingStatusText maps Renogy charging status code to human readable text.
 var ChargingStatusText = map[byte]string{
@@ -24,23 +27,92 @@ var BatteryTypeText = map[uint16]string{
 }
 
 // ControllerChargeProfile holds read-only Renogy Rover EEPROM charge-profile
-// registers (0xE003–0xE012) verified once on BLE connect.
+// registers (0xE002–0xE014) verified once on BLE connect.
 type ControllerChargeProfile struct {
-	SystemVoltageSetting string  `json:"system_voltage_setting"`            // "Auto", "12V", "24V", etc.
-	RecognizedVoltageV   int     `json:"recognized_voltage_v"`              // 12 or 24
-	BatteryTypeCode      uint16  `json:"battery_type_code"`                 // 1=Open, 2=Sealed, 3=Gel, 4=Lithium, 5=Custom
-	BatteryType          string  `json:"battery_type"`                      // e.g. "Lithium (LFP)"
-	OverVoltageV         float64 `json:"over_voltage_v,omitempty"`          // 0xE005
-	ChargingLimitV       float64 `json:"charging_limit_v,omitempty"`        // 0xE006
-	EqualizeV            float64 `json:"equalize_v,omitempty"`              // 0xE007
-	BoostV               float64 `json:"boost_v,omitempty"`                 // 0xE008
-	FloatV               float64 `json:"float_v,omitempty"`                 // 0xE009
-	BoostReturnV         float64 `json:"boost_return_v,omitempty"`          // 0xE00A
-	OverDischargeReturnV float64 `json:"over_discharge_return_v,omitempty"` // 0xE00B
-	UnderVoltageWarnV    float64 `json:"under_voltage_warn_v,omitempty"`    // 0xE00C
-	OverDischargeV       float64 `json:"over_discharge_v,omitempty"`        // 0xE00D
-	OverDischargeLimitV  float64 `json:"over_discharge_limit_v,omitempty"`  // 0xE00E
-	BoostDurationMin     int     `json:"boost_duration_min,omitempty"`      // 0xE012
+	NominalCapacityAh    int      `json:"nominal_capacity_ah,omitempty"`     // 0xE002
+	SystemVoltageSetting string   `json:"system_voltage_setting"`            // 0xE003 high byte ("Auto", "12V", "24V", etc.)
+	RecognizedVoltageV   int      `json:"recognized_voltage_v"`              // 0xE003 low byte (12 or 24)
+	BatteryTypeCode      uint16   `json:"battery_type_code"`                 // 0xE004 (1=Open, 2=Sealed, 3=Gel, 4=Lithium, 5=Custom)
+	BatteryType          string   `json:"battery_type"`                      // e.g. "Lithium (LFP)" or "Custom"
+	OverVoltageV         float64  `json:"over_voltage_v,omitempty"`          // 0xE005
+	ChargingLimitV       float64  `json:"charging_limit_v,omitempty"`        // 0xE006
+	EqualizeV            float64  `json:"equalize_v,omitempty"`              // 0xE007
+	BoostV               float64  `json:"boost_v,omitempty"`                 // 0xE008
+	FloatV               float64  `json:"float_v,omitempty"`                 // 0xE009
+	BoostReturnV         float64  `json:"boost_return_v,omitempty"`          // 0xE00A
+	OverDischargeReturnV float64  `json:"over_discharge_return_v,omitempty"` // 0xE00B
+	UnderVoltageWarnV    float64  `json:"under_voltage_warn_v,omitempty"`    // 0xE00C
+	OverDischargeV       float64  `json:"over_discharge_v,omitempty"`        // 0xE00D
+	OverDischargeLimitV  float64  `json:"over_discharge_limit_v,omitempty"`  // 0xE00E
+	EqualizeDurationMin  int      `json:"equalize_duration_min,omitempty"`   // 0xE011
+	BoostDurationMin     int      `json:"boost_duration_min,omitempty"`      // 0xE012
+	EqualizeIntervalDays int      `json:"equalize_interval_days,omitempty"`  // 0xE013
+	TempCompCoeff        *int     `json:"temp_comp_coeff,omitempty"`         // 0xE014 (0=off, 1..5 = -1..-5 mV/°C/2V)
+	ExtendedProfileRead  bool     `json:"extended_profile_read,omitempty"`   // True when 0xE002–0xE014 read succeeded
+	HealthStatus         string   `json:"health_status,omitempty"`           // "optimal", "suboptimal", or "critical"
+	HealthWarnings       []string `json:"health_warnings,omitempty"`         // Human-readable LFP profile warnings
+}
+
+// EvaluateLFPHealth audits a Rover 12V charge profile against safe LiFePO4
+// limits for the RNG-BATT-LFP-12-170 pack and populates HealthStatus /
+// HealthWarnings. Returns (status, warnings).
+func (p *ControllerChargeProfile) EvaluateLFPHealth() (string, []string) {
+	if p == nil {
+		return "", nil
+	}
+	var warnings []string
+	critical := false
+
+	// Non-LFP lead-acid presets (Open=1, Sealed=2, Gel=3) are unsafe for LiFePO4.
+	if p.BatteryTypeCode >= 1 && p.BatteryTypeCode <= 3 {
+		critical = true
+		warnings = append(warnings, fmt.Sprintf("Controller preset is %s (must be USER or Lithium for LiFePO4)", p.BatteryType))
+	}
+
+	if p.TempCompCoeff != nil && *p.TempCompCoeff != 0 {
+		critical = true
+		warnings = append(warnings, fmt.Sprintf("Temp compensation is -%d mV/°C/2V (must be 0 for LiFePO4)", *p.TempCompCoeff))
+	}
+
+	if p.EqualizeDurationMin > 0 || p.EqualizeIntervalDays > 0 {
+		critical = true
+		warnings = append(warnings, fmt.Sprintf("Equalisation enabled (%dm / %dd — must be 0 for LiFePO4)", p.EqualizeDurationMin, p.EqualizeIntervalDays))
+	}
+
+	scale := 1.0
+	if p.RecognizedVoltageV >= 24 {
+		scale = float64(p.RecognizedVoltageV) / 12.0
+	}
+	v12 := func(v float64) float64 {
+		if v <= 0 {
+			return 0
+		}
+		return v / scale
+	}
+
+	if bv := v12(p.BoostV); bv > 14.45 {
+		critical = true
+		warnings = append(warnings, fmt.Sprintf("Boost %.1fV exceeds 14.4V LiFePO4 limit", p.BoostV))
+	}
+	if fv := v12(p.FloatV); fv >= 14.15 {
+		warnings = append(warnings, fmt.Sprintf("Float %.1fV holds cells at high voltage (recommended 13.4–13.5V)", p.FloatV))
+	}
+	if cl := v12(p.ChargingLimitV); cl > 14.85 {
+		warnings = append(warnings, fmt.Sprintf("Charging limit %.1fV exceeds 170Ah 14.6V ceiling", p.ChargingLimitV))
+	}
+	if ovd := v12(p.OverVoltageV); ovd > 15.25 {
+		warnings = append(warnings, fmt.Sprintf("Over-voltage disconnect %.1fV exceeds safe 14.8–15.0V margin", p.OverVoltageV))
+	}
+
+	status := "optimal"
+	if critical {
+		status = "critical"
+	} else if len(warnings) > 0 {
+		status = "suboptimal"
+	}
+	p.HealthStatus = status
+	p.HealthWarnings = warnings
+	return status, warnings
 }
 
 // Telemetry represents a decoded snapshot of Renogy device data.
@@ -58,10 +130,12 @@ type Telemetry struct {
 	BatteryLFPSOC          *int                     `json:"battery_lfp_soc_percent,omitempty"` // Stabilised 4S LiFePO4 SOC estimate (0-100)
 	BatterySOCSource       string                   `json:"battery_soc_source,omitempty"`      // "resting_ocv", "wh_bounded_charge", "bms_cutoff_held", "live_lfp_curve"
 	BMSChargeCutoff        bool                     `json:"bms_charge_cutoff,omitempty"`       // True when internal BMS Charge MOSFET is open
+	BMSCutoffSince         string                   `json:"bms_cutoff_since,omitempty"`        // RFC3339 timestamp when current BMS cutoff started
 	BMSCutoffReason        string                   `json:"bms_cutoff_reason,omitempty"`       // Human-readable BMS cutoff explanation
 	RestingAnchorV         float64                  `json:"resting_anchor_v,omitempty"`        // Last settled resting pack voltage (V)
 	RestingAnchorAt        string                   `json:"resting_anchor_at,omitempty"`       // RFC3339 timestamp of resting anchor
-	ControllerProfile      *ControllerChargeProfile `json:"controller_profile,omitempty"`      // Read-only Rover 0xE003-0xE012 setpoints
+	BatteryCapacityAh      int                      `json:"battery_capacity_ah,omitempty"`     // Configured battery bank capacity in Ah (default 170)
+	ControllerProfile      *ControllerChargeProfile `json:"controller_profile,omitempty"`      // Read-only Rover 0xE002-0xE014 setpoints
 	BatteryVoltage         float64                  `json:"battery_voltage_v"`                 // Volts
 	BatteryCurrent         float64                  `json:"battery_current_a"`                 // Amps
 	BatteryPower           float64                  `json:"battery_power_w"`                   // Calculated Watts

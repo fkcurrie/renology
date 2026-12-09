@@ -161,7 +161,7 @@ func TestLFPTrackerWhBoundedPreventsDaytimeTrickleSwing(t *testing.T) {
 		t.Fatalf("expected Wh-bounded SOC to stay near 15–18%% on 12 Wh trickle (not 70%%!), got %v", trickle.BatteryLFPSOC)
 	}
 
-	// Real sunny harvest of 700 Wh (~55% of 1,280 Wh) -> allows SOC to rise cleanly to 70%.
+	// Real sunny harvest of 1,200 Wh (~55% of 2,176 Wh 170Ah bank) -> allows SOC to rise cleanly to 70%.
 	sunny := &Telemetry{
 		Timestamp:              base.Add(5 * time.Hour),
 		BatteryType:            "Lithium (LFP)",
@@ -171,13 +171,144 @@ func TestLFPTrackerWhBoundedPreventsDaytimeTrickleSwing(t *testing.T) {
 		BatteryPower:           159,
 		PVVoltage:              38.0,
 		PVPower:                165,
-		PowerGenerationTodayWh: 700,
+		PowerGenerationTodayWh: 1200,
 		BatteryTemperatureC:    12,
 		ChargingStatus:         "MPPT",
 	}
 	tr.Observe(sunny)
 	if sunny.BatteryLFPSOC == nil || *sunny.BatteryLFPSOC < 68 {
-		t.Fatalf("expected real 700 Wh harvest to advance SOC cleanly to >=68%%, got %v", sunny.BatteryLFPSOC)
+		t.Fatalf("expected real 1,200 Wh harvest on 170Ah bank to advance SOC cleanly to >=68%%, got %v", sunny.BatteryLFPSOC)
+	}
+}
+
+func TestLFPTrackerUserModeAndMultiDaySnapshotRestore(t *testing.T) {
+	tr := NewLFPTracker(NominalBankWh)
+	loc := time.FixedZone("EST", -5*3600)
+	base := time.Date(2026, 12, 6, 5, 40, 0, 0, loc)
+
+	zero := 0
+	userProf := &ControllerChargeProfile{
+		RecognizedVoltageV:  12,
+		BatteryTypeCode:     5,
+		BatteryType:         "Custom",
+		OverVoltageV:        14.8,
+		ChargingLimitV:      14.6,
+		BoostV:              14.2,
+		FloatV:              13.4,
+		EqualizeDurationMin: 0,
+		BoostDurationMin:    60,
+		TempCompCoeff:       &zero,
+	}
+	if status, warns := userProf.EvaluateLFPHealth(); status != "optimal" || len(warns) != 0 {
+		t.Fatalf("expected optimal USER LFP profile, got %s (%v)", status, warns)
+	}
+
+	// Rest at 12.9V (20%) under USER ("Custom") battery type.
+	for i := 0; i < 4; i++ {
+		s := &Telemetry{
+			Timestamp:           base.Add(time.Duration(i*5) * time.Minute),
+			MACAddress:          "60:98:66:F9:84:D6",
+			BatteryType:         "Custom",
+			ControllerProfile:   userProf,
+			BatteryVoltage:      12.9,
+			BatteryTemperatureC: 3,
+			ChargingStatus:      "Deactivated",
+		}
+		if !s.IsLFP() {
+			t.Fatalf("expected USER/Custom profile with EqualizeDuration=0 to be treated as LFP")
+		}
+		tr.Observe(s)
+	}
+
+	// BMS Charge-FET drops -0.6V to 12.3V -> cutoff starts.
+	drop := &Telemetry{
+		Timestamp:           base.Add(18 * time.Minute),
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Custom",
+		ControllerProfile:   userProf,
+		BatteryVoltage:      12.3,
+		BatteryTemperatureC: 3,
+		ChargingStatus:      "Deactivated",
+	}
+	tr.Observe(drop)
+	if !drop.BMSChargeCutoff || drop.BMSCutoffSince == "" {
+		t.Fatalf("expected BMSChargeCutoff=true and BMSCutoffSince set, got %+v", drop)
+	}
+
+	// Simulate service restart 4 days later using persisted snapshot.
+	snap := tr.SnapshotState()
+	tr2 := NewLFPTracker(NominalBankWh)
+	tr2.RestoreState(snap)
+
+	// Nighttime 12.2V diode-dropped sample 4 days later MUST stay held at 20% (12.9V), NOT re-anchor to 12.2V (8%)!
+	day4Night := &Telemetry{
+		Timestamp:           base.Add(96 * time.Hour),
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Custom",
+		ControllerProfile:   userProf,
+		BatteryVoltage:      12.2,
+		BatteryTemperatureC: 4,
+		ChargingStatus:      "Deactivated",
+	}
+	tr2.Observe(day4Night)
+	if !day4Night.BMSChargeCutoff {
+		t.Fatalf("expected BMS cutoff to survive 4-day restart restore")
+	}
+	if day4Night.BatteryLFPSOC == nil || *day4Night.BatteryLFPSOC != 20 {
+		t.Fatalf("expected restored pre-cutoff anchor 20%% (12.9V), got %v (anchor %.1fV)", day4Night.BatteryLFPSOC, day4Night.RestingAnchorV)
+	}
+
+	// Daytime USER mode 13.4V Floating at 0W stays held in BMS cutoff.
+	day4Float := &Telemetry{
+		Timestamp:           base.Add(102 * time.Hour),
+		MACAddress:          "60:98:66:F9:84:D6",
+		BatteryType:         "Custom",
+		ControllerProfile:   userProf,
+		BatteryVoltage:      13.4,
+		PVVoltage:           41.0,
+		PVPower:             0,
+		BatteryTemperatureC: 5,
+		ChargingStatus:      "Floating",
+	}
+	tr2.Observe(day4Float)
+	if !day4Float.BMSChargeCutoff || *day4Float.BatteryLFPSOC != 20 {
+		t.Fatalf("expected 13.4V open-circuit Floating at 0W to hold BMS cutoff at 20%%, got cutoff=%v soc=%v", day4Float.BMSChargeCutoff, day4Float.BatteryLFPSOC)
+	}
+}
+
+func TestControllerChargeProfileEvaluateLFPHealth(t *testing.T) {
+	// Current factory LI preset on cottage Rover: Float=14.4V, ChgLim=15.5V, OVD=16.0V -> suboptimal.
+	zero := 0
+	liProf := &ControllerChargeProfile{
+		RecognizedVoltageV: 12,
+		BatteryTypeCode:    4,
+		BatteryType:        "Lithium (LFP)",
+		OverVoltageV:       16.0,
+		ChargingLimitV:     15.5,
+		BoostV:             14.4,
+		FloatV:             14.4,
+		TempCompCoeff:      &zero,
+	}
+	status, warns := liProf.EvaluateLFPHealth()
+	if status != "suboptimal" || len(warns) != 3 {
+		t.Fatalf("expected suboptimal with 3 warnings for factory LI preset, got %s (%v)", status, warns)
+	}
+
+	// Dangerous USER mode with Temp Comp = -3 mV/°C/2V -> critical!
+	negThree := 3
+	badUser := &ControllerChargeProfile{
+		RecognizedVoltageV: 12,
+		BatteryTypeCode:    5,
+		BatteryType:        "Custom",
+		OverVoltageV:       14.8,
+		ChargingLimitV:     14.6,
+		BoostV:             14.2,
+		FloatV:             13.4,
+		TempCompCoeff:      &negThree,
+	}
+	status, warns = badUser.EvaluateLFPHealth()
+	if status != "critical" || len(warns) == 0 {
+		t.Fatalf("expected critical health status when TempComp != 0, got %s (%v)", status, warns)
 	}
 }
 

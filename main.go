@@ -44,8 +44,20 @@ func main() {
 	cloudToken := flag.String("cloud-token", "", "Token for authenticating cloud push requests")
 	saKeyFile := flag.String("sa-key", "", "Path to GCP Service Account JSON key for IAP JWT pushes (or RENOLOGY_SA_KEY_FILE)")
 	cloudRelay := flag.Bool("cloud-relay", false, "Run in Cloud Run relay mode (ingests telemetry pushes, serves kiosk)")
+	batteryAh := flag.Int("battery-ah", models.DefaultBatteryCapacityAh, "Nominal 12.8V LiFePO4 battery bank capacity in Ah (or RENOLOGY_BATTERY_AH)")
+	inspectRoverProfile := flag.Bool("inspect-rover-profile", false, "One-shot BLE read of Rover 0xE002–0xE014 configuration registers and exit")
+	applyRoverProfile := flag.String("apply-rover-profile", "", "Guarded one-shot Rover EEPROM profile preset (e.g. lfp-170-conservative); defaults to -dry-run=true")
+	dryRun := flag.Bool("dry-run", true, "When used with -apply-rover-profile, preview planned register writes without modifying Rover EEPROM")
+	dryRunFromLatest := flag.Bool("from-latest", false, "When used with -apply-rover-profile -dry-run, plan against latest_status.json without opening a BLE connection")
 	verbose := flag.Bool("verbose", false, "Enable verbose packet-level debug output")
 	flag.Parse()
+
+	if envAh := os.Getenv("RENOLOGY_BATTERY_AH"); envAh != "" {
+		if v, err := strconv.Atoi(strings.TrimSpace(envAh)); err == nil && v > 0 {
+			*batteryAh = v
+		}
+	}
+	models.SetDefaultBankCapacityAh(*batteryAh)
 
 	// Support Google Cloud Run PORT environment variable
 	if envPort := os.Getenv("PORT"); envPort != "" {
@@ -76,6 +88,20 @@ func main() {
 
 	if *recentMin > 0 {
 		printRecentReport(absOutDir, *recentMin, *rawOutput)
+		return
+	}
+
+	if *inspectRoverProfile {
+		if err := runInspectRoverProfile(*targetMAC, byte(*deviceID), *verbose); err != nil {
+			log.Fatalf("Rover profile inspection failed: %v", err)
+		}
+		return
+	}
+
+	if strings.TrimSpace(*applyRoverProfile) != "" {
+		if err := runApplyRoverProfile(*targetMAC, byte(*deviceID), *applyRoverProfile, *dryRun, *dryRunFromLatest, absOutDir, *verbose); err != nil {
+			log.Fatalf("Rover profile apply failed: %v", err)
+		}
 		return
 	}
 
@@ -569,4 +595,145 @@ func startCloudPusher(ctx context.Context, cloudURL, token string, transport htt
 			}
 		}
 	}
+}
+
+func formatTempComp(tc *int) string {
+	if tc == nil {
+		return "UNREAD"
+	}
+	if *tc == 0 {
+		return "0 mV/°C/2V (OFF)"
+	}
+	return fmt.Sprintf("-%d mV/°C/2V", *tc)
+}
+
+func printRoverProfileSummary(label string, p *models.ControllerChargeProfile) {
+	if p == nil {
+		fmt.Printf("%s: <nil>\n", label)
+		return
+	}
+	fmt.Printf("── %s ─────────────────────────────────────────\n", label)
+	fmt.Printf("  0xE002 Nominal Capacity:     %d Ah\n", p.NominalCapacityAh)
+	fmt.Printf("  0xE003 System Voltage:       %s (recognised %dV)\n", p.SystemVoltageSetting, p.RecognizedVoltageV)
+	fmt.Printf("  0xE004 Battery Type:         %d (%s)\n", p.BatteryTypeCode, p.BatteryType)
+	fmt.Printf("  0xE005 Over-Voltage Disch:   %.1f V\n", p.OverVoltageV)
+	fmt.Printf("  0xE006 Charging Limit:       %.1f V\n", p.ChargingLimitV)
+	fmt.Printf("  0xE007 Equalisation Voltage: %.1f V\n", p.EqualizeV)
+	fmt.Printf("  0xE008 Boost Voltage:        %.1f V\n", p.BoostV)
+	fmt.Printf("  0xE009 Float Voltage:        %.1f V\n", p.FloatV)
+	fmt.Printf("  0xE00A Boost Return:         %.1f V\n", p.BoostReturnV)
+	fmt.Printf("  0xE00B Over-Disch Return:    %.1f V\n", p.OverDischargeReturnV)
+	fmt.Printf("  0xE00C Under-Voltage Warn:   %.1f V\n", p.UnderVoltageWarnV)
+	fmt.Printf("  0xE00D Over-Discharge:       %.1f V\n", p.OverDischargeV)
+	fmt.Printf("  0xE00E Over-Disch Limit:     %.1f V\n", p.OverDischargeLimitV)
+	fmt.Printf("  0xE011 Equalise Duration:    %d min\n", p.EqualizeDurationMin)
+	fmt.Printf("  0xE012 Boost Duration:       %d min\n", p.BoostDurationMin)
+	fmt.Printf("  0xE013 Equalise Interval:    %d days\n", p.EqualizeIntervalDays)
+	fmt.Printf("  0xE014 Temp Compensation:    %s\n", formatTempComp(p.TempCompCoeff))
+	fmt.Printf("  Extended Block (0xE002-14):  %v\n", p.ExtendedProfileRead)
+	fmt.Printf("  LFP Profile Health:          %s\n", strings.ToUpper(p.HealthStatus))
+	for _, w := range p.HealthWarnings {
+		fmt.Printf("    ! %s\n", w)
+	}
+}
+
+func runInspectRoverProfile(mac string, deviceID byte, verbose bool) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	client := renogy.NewClient(renogy.ClientConfig{
+		TargetMAC: mac,
+		DeviceID:  deviceID,
+		Verbose:   verbose,
+	})
+	devName, addr, rssi, err := client.ConnectOnce(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.Disconnect()
+	fmt.Printf("Connected to %s [%s] (RSSI %d dBm)\n", devName, addr, rssi)
+
+	prof, err := client.ReadExtendedProfile(ctx)
+	if err != nil {
+		return err
+	}
+	printRoverProfileSummary("Live Rover 0xE002–0xE014 Profile", prof)
+	raw, _ := json.MarshalIndent(prof, "", "  ")
+	fmt.Printf("\nJSON:\n%s\n", string(raw))
+	return nil
+}
+
+type staticProfileTransport struct {
+	prof *models.ControllerChargeProfile
+}
+
+func (s *staticProfileTransport) ReadExtendedProfile(_ context.Context) (*models.ControllerChargeProfile, error) {
+	cp := *s.prof
+	return &cp, nil
+}
+
+func (s *staticProfileTransport) WriteSingleRegister(_ context.Context, _, _ uint16) error {
+	return fmt.Errorf("writes disabled in -from-latest dry-run mode")
+}
+
+func runApplyRoverProfile(mac string, deviceID byte, presetName string, dryRun bool, fromLatest bool, outDir string, verbose bool) error {
+	target, err := renogy.ProfilePresetByName(presetName)
+	if err != nil {
+		return err
+	}
+	if fromLatest && !dryRun {
+		return fmt.Errorf("-from-latest is only valid with -dry-run=true")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+
+	var transport renogy.RoverModbusTransport
+	if fromLatest {
+		raw, err := os.ReadFile(filepath.Join(outDir, "latest_status.json"))
+		if err != nil {
+			return fmt.Errorf("read latest_status.json: %w", err)
+		}
+		var telem models.Telemetry
+		if err := json.Unmarshal(raw, &telem); err != nil {
+			return fmt.Errorf("parse latest_status.json: %w", err)
+		}
+		if telem.ControllerProfile == nil {
+			return fmt.Errorf("latest_status.json has no controller_profile yet")
+		}
+		transport = &staticProfileTransport{prof: telem.ControllerProfile}
+	} else {
+		client := renogy.NewClient(renogy.ClientConfig{
+			TargetMAC: mac,
+			DeviceID:  deviceID,
+			Verbose:   verbose,
+		})
+		devName, addr, rssi, err := client.ConnectOnce(ctx)
+		if err != nil {
+			return err
+		}
+		defer client.Disconnect()
+		fmt.Printf("Connected to %s [%s] (RSSI %d dBm)\n", devName, addr, rssi)
+		transport = client
+	}
+
+	res, err := renogy.ApplyRoverProfile(ctx, transport, target, dryRun, 350*time.Millisecond)
+	if res != nil {
+		printRoverProfileSummary("Before (Current Rover Registers)", res.Before)
+		fmt.Printf("\nTarget Preset: %s\n  %s\n", target.Name, target.Description)
+		fmt.Printf("\nPlanned Writes (%d registers, monotonic-safe order):\n", len(res.PlannedWrites))
+		for i, w := range res.PlannedWrites {
+			fmt.Printf("  %2d. %s %-25s : %s -> %s (raw=%d)\n", i+1, w.RegisterHex, w.Name, w.Before, w.After, w.RawValue)
+		}
+		if dryRun {
+			fmt.Println("\n[DRY RUN] Zero Modbus writes sent. Re-run with -dry-run=false to execute with automatic LI rollback protection.")
+		} else if res.After != nil {
+			printRoverProfileSummary("After (Verified Read-Back)", res.After)
+			if res.Verified {
+				fmt.Printf("\n✅ VERIFIED: Applied %d register writes and confirmed TempComp=0, Equalise=0, and all voltage targets.\n", len(res.Executed))
+			} else if res.RolledBack {
+				fmt.Printf("\n⚠️ ROLLED BACK TO LI (code 4): %s\n", res.RollbackError)
+			}
+		}
+	}
+	return err
 }

@@ -262,8 +262,8 @@ func buildAdvisorPrompt(in AdvisorInput, loc *time.Location) string {
 	return fmt.Sprintf(`You are the hourly off-grid solar energy strategist for an Ontario cottage in Dorset, ON (current local time: %s).
 
 Hardware profile:
-- Battery: 100Ah 12V LiFePO4 (~1,280 Wh usable, 15%% hard reserve floor = ~192 Wh reserved). LFP cells MUST NOT charge below 0°C; when BMS charge cutoff trips at <=0°C, Rover terminal voltage floats to ~14.3-14.4V Boost at 0W (open circuit) while PV panels float at ~41-44V open-circuit (Voc) until internal cells warm back to ~+3°C to +5°C (hysteresis).
-- Solar array: 2x160W monocrystalline in series (320W nominal) on a Renogy Rover 20A MPPT controller (RNG-CTRL-RVR20).
+- Battery: 170Ah 12V LiFePO4 (Renogy RNG-BATT-LFP-12-170, ~2,176 Wh usable, 15%% hard reserve floor = ~326 Wh reserved). LFP cells MUST NOT charge below 0°C; when BMS charge cutoff trips at <=0°C, Rover terminal voltage floats to ~14.2-14.4V Boost (or 13.4V USER Float) at 0W (open circuit) while PV panels float at ~40-46V open-circuit (Voc) until the 21 kg internal cell stack warms back above BMS release hysteresis (~+5°C to +10°C).
+- Solar array: 4x100W monocrystalline in 2S2P (400W nominal, clipped to ~260W max output by the Renogy Rover 20A MPPT controller RNG-CTRL-RVR20).
 - Continuous cottage draw: ~12-18W baseline (Surface Go 2 + Starlink/router/inverter idle) plus optional ANRAN solar/Wi-Fi camera workloads.
 - Controllable software workloads (via camera_policy): ANRAN snapshot cadence (10-60 min), daily panoramas, daily cottage inspection, overnight night watch, continuous bee monitoring. Hard electrical limits are enforced locally; your job is strategic forecasting, anomaly diagnosis, and load scaling.
 

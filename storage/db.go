@@ -70,6 +70,12 @@ CREATE TABLE IF NOT EXISTS rf_survey (
 );
 
 CREATE INDEX IF NOT EXISTS idx_rf_timestamp ON rf_survey(timestamp);
+
+CREATE TABLE IF NOT EXISTS tracker_state (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at DATETIME NOT NULL
+);
 `
 
 // initDB opens or creates the SQLite database, configures WAL mode, runs schema migrations,
@@ -163,6 +169,104 @@ VALUES (?, ?, ?, ?, ?, ?)`
 
 	_, err := s.db.Exec(query, t.Format(time.RFC3339Nano), mac, name, rssi, connected, errStr)
 	return err
+}
+
+// saveTrackerStateSQL persists durable LFPTracker anchor & BMS cutoff state.
+func (s *Storage) saveTrackerStateSQL(st models.LFPTrackerState) error {
+	if s.db == nil {
+		return nil
+	}
+	raw, err := json.Marshal(st)
+	if err != nil {
+		return err
+	}
+	upd := st.UpdatedAt
+	if upd.IsZero() {
+		upd = time.Now().UTC()
+	}
+	_, err = s.db.Exec(
+		`INSERT INTO tracker_state (key, value_json, updated_at) VALUES ('lfp_tracker', ?, ?)
+		 ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+		string(raw),
+		upd.UTC().Format(time.RFC3339Nano),
+	)
+	return err
+}
+
+// loadTrackerStateSQL loads previously persisted LFPTracker anchor & BMS state.
+func (s *Storage) loadTrackerStateSQL() (models.LFPTrackerState, bool) {
+	var st models.LFPTrackerState
+	if s.db == nil {
+		return st, false
+	}
+	var raw string
+	err := s.db.QueryRow(`SELECT value_json FROM tracker_state WHERE key = 'lfp_tracker'`).Scan(&raw)
+	if err != nil || raw == "" {
+		return st, false
+	}
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return st, false
+	}
+	return st, true
+}
+
+// queryTelemetrySeedSampled returns one real telemetry row per 10-minute bucket
+// across [start, end] so cold-start LFP seeding can reconstruct multi-day BMS
+// cutoffs (up to 10 days back) quickly without synthetic averaging artefacts.
+func (s *Storage) queryTelemetrySeedSampled(start, end time.Time) ([]models.Telemetry, error) {
+	if s.db == nil {
+		return nil, fmt.Errorf("sqlite db not initialized")
+	}
+	query := `
+WITH ranked AS (
+    SELECT timestamp, device_name, mac_address, model, battery_type,
+           rated_voltage_v, rated_current_a, battery_soc, battery_v, battery_a, battery_w,
+           controller_temp_c, battery_temp_c, charging_status,
+           pv_v, pv_a, pv_w, load_status, load_v, load_a, load_w,
+           power_gen_today_wh, power_gen_total_kwh, charging_ah_today, fault_code, COALESCE(rssi, 0) AS rssi,
+           ROW_NUMBER() OVER (
+               PARTITION BY substr(timestamp, 1, 15)
+               ORDER BY timestamp DESC
+           ) AS rn
+    FROM telemetry
+    WHERE timestamp >= ? AND timestamp < ?
+)
+SELECT timestamp, device_name, mac_address, model, battery_type,
+       rated_voltage_v, rated_current_a, battery_soc, battery_v, battery_a, battery_w,
+       controller_temp_c, battery_temp_c, charging_status,
+       pv_v, pv_a, pv_w, load_status, load_v, load_a, load_w,
+       power_gen_today_wh, power_gen_total_kwh, charging_ah_today, fault_code, rssi
+FROM ranked
+WHERE rn = 1
+ORDER BY timestamp ASC`
+
+	rows, err := s.db.Query(query, start.Format(time.RFC3339Nano), end.Format(time.RFC3339Nano))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var records []models.Telemetry
+	for rows.Next() {
+		var t models.Telemetry
+		var tsStr string
+		err := rows.Scan(
+			&tsStr, &t.DeviceName, &t.MACAddress, &t.Model, &t.BatteryType,
+			&t.RatedVoltageVolts, &t.RatedCurrentAmps, &t.BatterySOC, &t.BatteryVoltage, &t.BatteryCurrent, &t.BatteryPower,
+			&t.ControllerTemperatureC, &t.BatteryTemperatureC, &t.ChargingStatus,
+			&t.PVVoltage, &t.PVCurrent, &t.PVPower, &t.LoadStatus, &t.LoadVoltage, &t.LoadCurrent, &t.LoadPower,
+			&t.PowerGenerationTodayWh, &t.PowerGenerationTotalKWh, &t.ChargingAmpHoursToday, &t.FaultCode, &t.RSSI,
+		)
+		if err == nil {
+			if parsedTime, pErr := time.Parse(time.RFC3339Nano, tsStr); pErr == nil {
+				t.Timestamp = parsedTime
+			} else if parsedTime, pErr := time.Parse(time.RFC3339, tsStr); pErr == nil {
+				t.Timestamp = parsedTime
+			}
+			records = append(records, t)
+		}
+	}
+	return records, rows.Err()
 }
 
 // queryTelemetryRange returns telemetry records between startTime and endTime indexed by timestamp.

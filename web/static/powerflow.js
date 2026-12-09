@@ -18,8 +18,9 @@
     return Number((maxDur - eased * (maxDur - minDur)).toFixed(2));
   }
 
-  function fmtStarlinkHours(socPct) {
-    const usableWh = Math.round((Math.max(0, Math.min(100, socPct)) / 100) * 1280);
+  function fmtStarlinkHours(socPct, bankWh) {
+    const capWh = num(bankWh, 2176) || 2176;
+    const usableWh = Math.round((Math.max(0, Math.min(100, socPct)) / 100) * capWh);
     const hrs = usableWh / 58; // 50W Starlink + 8W Voltworks tare
     if (hrs <= 0) return '0h';
     if (hrs < 1) return `~${Math.round(hrs * 60)}m`;
@@ -49,6 +50,8 @@
     const bmsCutoff = Boolean(t.bms_charge_cutoff);
     const bmsReason = String(t.bms_cutoff_reason || '');
     const anchorV = num(t.resting_anchor_v, 0);
+    const bankAh = num(t.battery_capacity_ah, 170) || 170;
+    const bankWh = Math.round(bankAh * 12.8);
     const profile = t.controller_profile || null;
     const battTemp = t.battery_temp_c != null ? num(t.battery_temp_c, 0) : null;
     const ctrlTemp = t.controller_temp_c != null ? num(t.controller_temp_c, 0) : null;
@@ -263,11 +266,14 @@
     const battSub = `${battV.toFixed(2)}V · ${hasTemp ? `${battTemp}°C · ` : ''}${battStateTag}`;
     const invPrimary = loadW > 0 ? `${loadW} W DC` : '1000W Ready';
     const invSub = loadW > 0
-      ? `DC Port On · ~${fmtStarlinkHours(lfpSoc)} Starlink`
-      : `~8W Tare · ${fmtStarlinkHours(lfpSoc)} Starlink`;
+      ? `DC Port On · ~${fmtStarlinkHours(lfpSoc, bankWh)} Starlink`
+      : `~8W Tare · ${fmtStarlinkHours(lfpSoc, bankWh)} Starlink`;
 
+    const tcTxt = profile && profile.temp_comp_coeff != null
+      ? (profile.temp_comp_coeff === 0 ? ', TempComp 0 (OFF)' : `, TempComp -${profile.temp_comp_coeff}mV (UNSAFE)`)
+      : '';
     const profileSummary = profile
-      ? ` Verified Rover profile: ${profile.battery_type || 'LFP'} (${profile.system_voltage_setting || 'Auto'} / ${profile.recognized_voltage_v || 12}V), Boost ${num(profile.boost_v, 14.4).toFixed(1)}V${profile.boost_duration_min ? ` (${profile.boost_duration_min}m)` : ''}, Float ${num(profile.float_v, 13.8).toFixed(1)}V, Over-Discharge ${num(profile.over_discharge_v, 11.1).toFixed(1)}V.`
+      ? ` Verified Rover profile: ${profile.battery_type || 'LFP'} (${profile.system_voltage_setting || 'Auto'} / ${profile.recognized_voltage_v || 12}V), Boost ${num(profile.boost_v, 14.2).toFixed(1)}V${profile.boost_duration_min ? ` (${profile.boost_duration_min}m)` : ''}, Float ${num(profile.float_v, 13.4).toFixed(1)}V${tcTxt}${profile.health_status ? ` [${profile.health_status.toUpperCase()}]` : ''}.`
       : '';
 
     // Plain-English interactive inspector details per component
@@ -296,18 +302,18 @@
               : `Renogy Rover (${chargeStatus}) is currently resting with 0A flowing into the battery${hasTemp ? ` (controller ${ctrlTemp}°C)` : ''}.${profileSummary}`,
 
       battery: bmsCutoff
-        ? `${bmsReason || 'Internal LiFePO4 BMS Charge-FET Cutoff active'}. Holding estimated reserve at ~${lfpSoc}%${anchorV > 5 ? ` (from ${anchorV.toFixed(1)}V pre-cutoff rest)` : ''}; live terminal reads ${battV.toFixed(2)}V (Rover raw ${roverSoc}%).`
+        ? `${bmsReason || 'Internal LiFePO4 BMS Charge-FET Cutoff active'}. Holding estimated reserve at ~${lfpSoc}% (~${Math.round((lfpSoc / 100) * bankWh).toLocaleString()} Wh of ${bankAh}Ah${anchorV > 5 ? ` from ${anchorV.toFixed(1)}V pre-cutoff rest` : ''}); live terminal reads ${battV.toFixed(2)}V (Rover raw ${roverSoc}%).`
         : isFreezeLockout
-          ? `100Ah LiFePO4 bank is at ~${lfpSoc}% (${battV.toFixed(2)}V) and ${battTemp}°C — freeze guard active.`
+          ? `${bankAh}Ah LiFePO4 bank is at ~${lfpSoc}% (${battV.toFixed(2)}V) and ${battTemp}°C — freeze guard active.`
           : isLowLfpReserve
-            ? `100Ah LiFePO4 bank is at ${battV.toFixed(2)}V (~${lfpSoc}% calibrated LFP estimate; Rover raw ${roverSoc}%). Near the lower voltage knee — conserve load until ≥ 13.2V.`
+            ? `${bankAh}Ah LiFePO4 bank is at ${battV.toFixed(2)}V (~${lfpSoc}% calibrated LFP estimate; Rover raw ${roverSoc}%). Near the lower voltage knee — conserve load until ≥ 13.2V.`
             : battConduit.state === 'flowing'
-              ? `100Ah LiFePO4 bank (~${lfpSoc}% est. · ${battV.toFixed(2)}V · Rover raw ${roverSoc}%) is actively receiving +${effectiveChargeA.toFixed(2)}A (+${effectiveChargeW}W) of charge${hasTemp ? ` at ${battTemp}°C` : ''}.`
-              : `100Ah LiFePO4 bank holds ~${Math.round((lfpSoc / 100) * 1280).toLocaleString()} Wh (~${lfpSoc}% est. · ${battV.toFixed(2)}V${hasTemp ? ` · ${battTemp}°C` : ''} · Rover raw ${roverSoc}%). No charging current is entering right now.`,
+              ? `${bankAh}Ah LiFePO4 bank (~${lfpSoc}% est. · ${battV.toFixed(2)}V · Rover raw ${roverSoc}%) is actively receiving +${effectiveChargeA.toFixed(2)}A (+${effectiveChargeW}W) of charge${hasTemp ? ` at ${battTemp}°C` : ''}.`
+              : `${bankAh}Ah LiFePO4 bank holds ~${Math.round((lfpSoc / 100) * bankWh).toLocaleString()} Wh (~${lfpSoc}% est. · ${battV.toFixed(2)}V${hasTemp ? ` · ${battTemp}°C` : ''} · Rover raw ${roverSoc}%). No charging current is entering right now.`,
 
       inverter: loadW > 0
         ? `Rover DC load output is active at ${loadW}W (${loadA.toFixed(2)}A). Voltworks 1000W pure sine wave inverter is connected directly to the 12V LiFePO4 bank.`
-        : `Voltworks 1000W pure sine wave inverter (~8W idle tare) connects directly to the 12V LiFePO4 posts without a shunt, so AC appliance draw is not metered individually. Estimated Starlink (50W) runtime on current reserve: ${fmtStarlinkHours(lfpSoc)}.`
+        : `Voltworks 1000W pure sine wave inverter (~8W idle tare) connects directly to the 12V LiFePO4 posts without a shunt, so AC appliance draw is not metered individually. Estimated Starlink (50W) runtime on current reserve: ${fmtStarlinkHours(lfpSoc, bankWh)}.`
     };
 
     return {
@@ -394,7 +400,7 @@
   const nodeTitles = {
     solar: '☀️ 400W Solar Array (4×100W 2S2P)',
     mppt: '⚡ Renogy Rover MPPT Charge Controller',
-    battery: '🔋 100Ah LiFePO4 Battery Bank (1,280 Wh)',
+    battery: '🔋 170Ah LiFePO4 Battery Bank (2,176 Wh)',
     inverter: '🔌 Voltworks 1000W Pure Sine Inverter & Loads'
   };
 

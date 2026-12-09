@@ -303,8 +303,12 @@ func (c *Client) handleIncomingChunk(chunk []byte) {
 		if (funcCode & 0x80) != 0 {
 			// Modbus Exception Response: [DeviceID, FuncCode|0x80, ExceptionCode, CRCLo, CRCHi] (5 bytes)
 			c.expectedLen = 5
+		} else if funcCode == 0x06 || funcCode == 0x10 {
+			// Modbus Write Single (0x06) or Write Multiple (0x10) confirmation is always 8 bytes:
+			// [DeviceID, FuncCode, RegHi, RegLo, ValOrQtyHi, ValOrQtyLo, CRCLo, CRCHi]
+			c.expectedLen = 8
 		} else {
-			// Normal Modbus RTU Response: [DeviceID, FuncCode, ByteCount, Data..., CRCLo, CRCHi]
+			// Normal Modbus RTU Read Response: [DeviceID, FuncCode, ByteCount, Data..., CRCLo, CRCHi]
 			byteCount := int(c.chunkBuffer[2])
 			if byteCount > 250 { // Cap to valid Modbus RTU payload
 				c.chunkBuffer = c.chunkBuffer[:0]
@@ -385,6 +389,138 @@ func (c *Client) sendModbusQuery(ctx context.Context, startReg, numRegs uint16, 
 	}
 }
 
+// sendModbusWriteSingle sends a Modbus Write Single Register (0x06) frame and
+// verifies the 8-byte echo confirmation and CRC.
+func (c *Client) sendModbusWriteSingle(ctx context.Context, reg, val uint16, timeout time.Duration) error {
+	// Respect hardware inter-frame pacing gap (t3.5 silence) before sending
+	time.Sleep(interFrameDelay)
+
+	req := modbus.BuildWriteSingleRequest(c.config.DeviceID, reg, val)
+
+	// Flush any stale responses
+	for len(c.respChan) > 0 {
+		<-c.respChan
+	}
+	c.mu.Lock()
+	c.chunkBuffer = c.chunkBuffer[:0]
+	c.expectedLen = 0
+	writeChar := c.writeChar
+	c.mu.Unlock()
+
+	if writeChar == nil {
+		return fmt.Errorf("write characteristic not available")
+	}
+
+	if c.config.Verbose {
+		log.Printf("[Renogy] TX WriteSingle 0x%04X=%d: %X", reg, val, req)
+	}
+
+	_, err := writeChar.WriteWithoutResponse(req)
+	if err != nil {
+		return fmt.Errorf("write characteristic: %w", err)
+	}
+
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	select {
+	case resp := <-c.respChan:
+		if !modbus.ValidateCRC(resp) {
+			return fmt.Errorf("CRC mismatch in write response (%X)", resp)
+		}
+		if c.config.Verbose {
+			log.Printf("[Renogy] RX WriteSingle Response: %X", resp)
+		}
+		if len(resp) == 5 && (resp[1]&0x80) != 0 {
+			return fmt.Errorf("modbus exception 0x%02X writing register 0x%04X=%d", resp[2], reg, val)
+		}
+		if len(resp) < 8 || resp[1] != 0x06 {
+			return fmt.Errorf("unexpected write response frame (%X)", resp)
+		}
+		echoReg := uint16(resp[2])<<8 | uint16(resp[3])
+		echoVal := uint16(resp[4])<<8 | uint16(resp[5])
+		if echoReg != reg || echoVal != val {
+			return fmt.Errorf("write echo mismatch: sent 0x%04X=%d, got 0x%04X=%d", reg, val, echoReg, echoVal)
+		}
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("timed out waiting for write response on 0x%04X", reg)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ConnectOnce enables Bluetooth, scans for the configured target device, and
+// opens a single BLE GATT session for one-shot inspection or configuration
+// commands. Caller must defer c.Disconnect().
+func (c *Client) ConnectOnce(ctx context.Context) (string, string, int, error) {
+	if err := c.adapter.Enable(); err != nil {
+		return "", "", 0, fmt.Errorf("failed to enable bluetooth adapter: %w", err)
+	}
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		scanResult, err := c.scanForDevice(ctx, 12*time.Second)
+		if err != nil {
+			lastErr = fmt.Errorf("scan attempt %d: %w", attempt, err)
+			time.Sleep(1 * time.Second)
+			continue
+		}
+		time.Sleep(400 * time.Millisecond)
+		if err := c.connectAndSetup(scanResult.Address); err != nil {
+			lastErr = fmt.Errorf("connect attempt %d (RSSI %d dBm): %w", attempt, scanResult.RSSI, err)
+			time.Sleep(1500 * time.Millisecond)
+			continue
+		}
+		return strings.TrimSpace(scanResult.LocalName()), scanResult.Address.String(), int(scanResult.RSSI), nil
+	}
+	return "", "", 0, lastErr
+}
+
+// ReadExtendedProfile reads the Rover's 0xE002–0xE014 configuration registers
+// (with safe multi-query fallback if the controller rejects the 19-word block).
+func (c *Client) ReadExtendedProfile(ctx context.Context) (*models.ControllerChargeProfile, error) {
+	// Primary: 19-word contiguous block 0xE002..0xE014.
+	if resp, err := c.sendModbusQuery(ctx, 0xE002, 19, 2500*time.Millisecond); err == nil {
+		if prof, err := ParseExtendedControllerChargeProfile(resp); err == nil && prof != nil {
+			return prof, nil
+		}
+	}
+
+	// Fallback: 16-word core block 0xE003..0xE012 plus individual reads for 0xE002, 0xE013, 0xE014.
+	resp, err := c.sendModbusQuery(ctx, 0xE003, 16, 2500*time.Millisecond)
+	if err != nil {
+		return nil, fmt.Errorf("read 0xE003-0xE012: %w", err)
+	}
+	prof, err := ParseControllerChargeProfile(resp)
+	if err != nil {
+		return nil, err
+	}
+	if capResp, err := c.sendModbusQuery(ctx, 0xE002, 1, 2*time.Second); err == nil {
+		if w, err := ParseSingleWord(capResp); err == nil {
+			prof.NominalCapacityAh = int(w)
+		}
+	}
+	if eqResp, err := c.sendModbusQuery(ctx, 0xE013, 1, 2*time.Second); err == nil {
+		if w, err := ParseSingleWord(eqResp); err == nil {
+			prof.EqualizeIntervalDays = int(w)
+		}
+	}
+	if tcResp, err := c.sendModbusQuery(ctx, 0xE014, 1, 2*time.Second); err == nil {
+		if w, err := ParseSingleWord(tcResp); err == nil {
+			tc := int(w)
+			prof.TempCompCoeff = &tc
+			prof.ExtendedProfileRead = true
+		}
+	}
+	prof.EvaluateLFPHealth()
+	return prof, nil
+}
+
+// WriteSingleRegister implements RoverModbusTransport for guarded profile updates.
+func (c *Client) WriteSingleRegister(ctx context.Context, reg, val uint16) error {
+	return c.sendModbusWriteSingle(ctx, reg, val, 2500*time.Millisecond)
+}
+
 // pollLoop performs periodic polling every PollInterval with tolerance for transient errors.
 func (c *Client) pollLoop(ctx context.Context, deviceName, mac string, rssi int) error {
 	ticker := time.NewTicker(c.config.PollInterval)
@@ -450,17 +586,23 @@ func (c *Client) pollOnce(ctx context.Context, deviceName, mac string, rssi int)
 			}
 		}
 
-		// Registers 0xE003–0xE012 (57347, 16 words): Read-only charge profile & battery type.
-		if resp, err := c.sendModbusQuery(ctx, 0xE003, 16, 2*time.Second); err == nil {
-			if prof, err := ParseControllerChargeProfile(resp); err == nil && prof != nil {
-				c.cachedProfile = prof
-				c.cachedBatteryType = prof.BatteryType
-				log.Printf("[Renogy] Charge Profile (0xE003–0xE012): %s | Sys=%s (%dV) | Boost=%.1fV (%dm) | Float=%.1fV | BoostRet=%.1fV | UnderV=%.1fV | OverDisch=%.1fV",
-					prof.BatteryType, prof.SystemVoltageSetting, prof.RecognizedVoltageV,
-					prof.BoostV, prof.BoostDurationMin, prof.FloatV, prof.BoostReturnV, prof.UnderVoltageWarnV, prof.OverDischargeV)
+		// Registers 0xE002–0xE014: Read-only extended charge profile & battery type.
+		if prof, err := c.ReadExtendedProfile(ctx); err == nil && prof != nil {
+			c.cachedProfile = prof
+			c.cachedBatteryType = prof.BatteryType
+			tcStr := "unread"
+			if prof.TempCompCoeff != nil {
+				tcStr = fmt.Sprintf("-%dmV", *prof.TempCompCoeff)
+				if *prof.TempCompCoeff == 0 {
+					tcStr = "0mV (OFF)"
+				}
 			}
+			log.Printf("[Renogy] Charge Profile (0xE002–0xE014): %s | Cap=%dAh | Sys=%s (%dV) | OVD=%.1fV | ChgLim=%.1fV | Boost=%.1fV (%dm) | Float=%.1fV | Eq=%dm/%dd | TempComp=%s | Health=%s",
+				prof.BatteryType, prof.NominalCapacityAh, prof.SystemVoltageSetting, prof.RecognizedVoltageV,
+				prof.OverVoltageV, prof.ChargingLimitV, prof.BoostV, prof.BoostDurationMin, prof.FloatV,
+				prof.EqualizeDurationMin, prof.EqualizeIntervalDays, tcStr, prof.HealthStatus)
 		}
-		// Fallback to single-word 0xE004 if controller rejected the 16-word profile block.
+		// Fallback to single-word 0xE004 if controller rejected the profile block.
 		if c.cachedBatteryType == "" {
 			if resp, err := c.sendModbusQuery(ctx, 57348, 1, 2*time.Second); err == nil {
 				var tmp models.Telemetry

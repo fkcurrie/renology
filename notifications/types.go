@@ -137,7 +137,7 @@ type WeatherContext struct {
 	DailyRainMM     *float64
 }
 
-// DefaultAlertConfig returns conservative defaults tuned for a 100Ah LiFePO4 off-grid bank.
+// DefaultAlertConfig returns conservative defaults tuned for a 170Ah LiFePO4 off-grid bank.
 func DefaultAlertConfig() AlertConfig {
 	return AlertConfig{
 		Enabled:                 true,

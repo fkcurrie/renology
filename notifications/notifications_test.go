@@ -902,3 +902,87 @@ func TestBMSCutoffAlertSuppressionAndWhBoundedRecovery(t *testing.T) {
 		t.Fatalf("expected 4W daytime trickle (Wh-bounded SOC 17%%) NOT to flap battery_recovered, got %+v", flap)
 	}
 }
+
+func TestEngineRoverProfileGuardAndWarmStallAlert(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC) // 5:00 AM EST (before Dorset sunrise)
+	eng := NewEngine(ctx, EngineConfig{
+		Store:    NewMemoryStore(),
+		NowFunc:  func() time.Time { return now },
+		SyncPush: true,
+	})
+
+	// 1. Suboptimal factory LI profile + 75h BMS cutoff at +6°C probe -> emits both
+	//    rover_profile_warning and bms_cutoff_warm_stall (non-banking tags).
+	zero := 0
+	soc := 20
+	t1 := &models.Telemetry{
+		Timestamp:           now,
+		MACAddress:          "60:98:66:F9:84:D6",
+		Model:               "RNG-CTRL-RVR20",
+		BatteryType:         "Lithium (LFP)",
+		BatterySOC:          100,
+		BatteryLFPSOC:       &soc,
+		BatterySOCSource:    models.SOCSourceBMSCutoffHeld,
+		BMSChargeCutoff:     true,
+		BMSCutoffSince:      now.Add(-75 * time.Hour).Format(time.RFC3339),
+		RestingAnchorV:      12.9,
+		BatteryVoltage:      14.3,
+		BatteryTemperatureC: 6,
+		ChargingStatus:      "Boost",
+		ControllerProfile: &models.ControllerChargeProfile{
+			RecognizedVoltageV: 12,
+			BatteryTypeCode:    4,
+			BatteryType:        "Lithium (LFP)",
+			OverVoltageV:       16.0,
+			ChargingLimitV:     15.5,
+			BoostV:             14.4,
+			FloatV:             14.4,
+			TempCompCoeff:      &zero,
+		},
+	}
+	// First tick fires onset bms_charge_cutoff + rover_profile_warning.
+	a1 := eng.EvaluateTelemetry(ctx, t1)
+	if len(a1) != 2 {
+		t.Fatalf("expected 2 initial alerts (bms_charge_cutoff + rover_profile_warning), got %+v", a1)
+	}
+
+	// Second tick 10m later while still stalled >48h at 6°C -> fires single bms_cutoff_warm_stall (no duplicate profile warning).
+	now = now.Add(10 * time.Minute)
+	t2 := *t1
+	t2.Timestamp = now
+	a2 := eng.EvaluateTelemetry(ctx, &t2)
+	if len(a2) != 1 || a2[0].RuleKey != "bms_cutoff_warm_stall" {
+		t.Fatalf("expected single bms_cutoff_warm_stall alert, got %+v", a2)
+	}
+
+	// Third tick 10m later -> zero duplicate alerts.
+	now = now.Add(10 * time.Minute)
+	t3 := t2
+	t3.Timestamp = now
+	if dup := eng.EvaluateTelemetry(ctx, &t3); len(dup) != 0 {
+		t.Fatalf("expected 0 duplicate alerts, got %+v", dup)
+	}
+
+	// Fourth tick: Rover switched to optimal USER profile -> emits rover_profile_optimal recovery!
+	now = now.Add(10 * time.Minute)
+	t4 := t3
+	t4.Timestamp = now
+	t4.BatteryType = "Custom"
+	t4.ControllerProfile = &models.ControllerChargeProfile{
+		RecognizedVoltageV:  12,
+		BatteryTypeCode:     5,
+		BatteryType:         "Custom",
+		OverVoltageV:        14.8,
+		ChargingLimitV:      14.6,
+		BoostV:              14.2,
+		FloatV:              13.4,
+		EqualizeDurationMin: 0,
+		BoostDurationMin:    60,
+		TempCompCoeff:       &zero,
+	}
+	a4 := eng.EvaluateTelemetry(ctx, &t4)
+	if len(a4) != 1 || a4[0].RuleKey != "rover_profile_optimal" {
+		t.Fatalf("expected rover_profile_optimal recovery, got %+v", a4)
+	}
+}

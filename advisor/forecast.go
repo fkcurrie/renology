@@ -18,9 +18,11 @@ const (
 	defaultLatitude  = 45.2414
 	defaultLongitude = -78.8944
 
-	// Nominal cottage PV array rating (2x160W series = 320W rated, ~0.65 real
-	// winter derating factor for angle, wiring, MPPT efficiency, and tree shade).
-	nominalArrayWatts = 320.0
+	// Nominal cottage PV array rating (4x100W 2S2P = 400W rated, ~0.65 real
+	// winter derating factor for angle, wiring, MPPT efficiency, and tree shade,
+	// capped at Rover 20A's ~260W max 12V MPPT output).
+	nominalArrayWatts = 400.0
+	maxMPPTOutputW    = 260.0
 	effectiveYieldFac = 0.65
 )
 
@@ -104,8 +106,11 @@ func FetchOpenMeteoForecast(ctx context.Context, client *http.Client, baseURL st
 		sw := getAt(payload.Hourly.ShortwaveRad, i)
 		snow := getAt(payload.Hourly.Snowfall, i)
 
-		// Hourly expected array harvest in Wh (shortwave W/m2 / 1000 STC * 320W * 0.65).
+		// Hourly expected array harvest in Wh (shortwave W/m2 / 1000 STC * 400W * 0.65, capped at 260W Rover 20A limit).
 		wh := (sw / 1000.0) * nominalArrayWatts * effectiveYieldFac
+		if wh > maxMPPTOutputW {
+			wh = maxMPPTOutputW
+		}
 		if wh < 0 {
 			wh = 0
 		}

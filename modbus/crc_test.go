@@ -28,6 +28,20 @@ func TestBuildReadRequestDeviceInfo(t *testing.T) {
 	}
 }
 
+func TestBuildWriteSingleRequest(t *testing.T) {
+	// Write Single Register 0xE014 (Temp Comp) = 0
+	req := BuildWriteSingleRequest(0xFF, 0xE014, 0)
+	if len(req) != 8 {
+		t.Fatalf("expected 8-byte write frame, got %d", len(req))
+	}
+	if req[0] != 0xFF || req[1] != 0x06 || req[2] != 0xE0 || req[3] != 0x14 || req[4] != 0x00 || req[5] != 0x00 {
+		t.Fatalf("unexpected write frame payload: %X", req)
+	}
+	if !ValidateCRC(req) {
+		t.Fatalf("ValidateCRC failed on BuildWriteSingleRequest frame")
+	}
+}
+
 func TestValidateCRCEdgeCases(t *testing.T) {
 	// 1. Empty and short frames
 	if ValidateCRC(nil) {

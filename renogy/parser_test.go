@@ -104,6 +104,53 @@ func TestParseControllerChargeProfile(t *testing.T) {
 	}
 }
 
+func TestParseExtendedControllerChargeProfile(t *testing.T) {
+	// 19 words (0xE002..0xE014) for 12V USER mode with 170Ah, TempComp=0, Eq=0m/0d.
+	words := []uint16{
+		170,    // 0xE002: Nominal capacity 170Ah
+		0x0C0C, // 0xE003: 12V explicit, 12V recognized
+		5,      // 0xE004: Custom (USER)
+		148,    // 0xE005: OVD 14.8V
+		146,    // 0xE006: Charge limit 14.6V
+		142,    // 0xE007: Equalize 14.2V
+		142,    // 0xE008: Boost 14.2V
+		134,    // 0xE009: Float 13.4V
+		132,    // 0xE00A: Boost return 13.2V
+		126,    // 0xE00B: OD return 12.6V
+		120,    // 0xE00C: Under-V warn 12.0V
+		115,    // 0xE00D: Over-discharge 11.5V
+		108,    // 0xE00E: Over-discharge limit 10.8V
+		0x640A, // 0xE00F: EOC/EOD SOC
+		5,      // 0xE010: OD delay (5s)
+		0,      // 0xE011: Equalize duration (0m)
+		60,     // 0xE012: Boost duration (60m)
+		0,      // 0xE013: Equalize interval (0d)
+		0,      // 0xE014: Temp comp (0 mV/°C/2V)
+	}
+	payload := make([]byte, 3+len(words)*2+2)
+	payload[0] = 0xFF
+	payload[1] = 0x03
+	payload[2] = byte(len(words) * 2)
+	for i, w := range words {
+		payload[3+i*2] = byte(w >> 8)
+		payload[4+i*2] = byte(w & 0xFF)
+	}
+	lo, hi := modbus.CRC16Modbus(payload[:len(payload)-2])
+	payload[len(payload)-2] = lo
+	payload[len(payload)-1] = hi
+
+	prof, err := ParseExtendedControllerChargeProfile(payload)
+	if err != nil {
+		t.Fatalf("ParseExtendedControllerChargeProfile failed: %v", err)
+	}
+	if prof.NominalCapacityAh != 170 || !prof.ExtendedProfileRead || prof.TempCompCoeff == nil || *prof.TempCompCoeff != 0 {
+		t.Fatalf("unexpected extended profile metadata: %+v", prof)
+	}
+	if prof.HealthStatus != "optimal" || prof.BoostV != 14.2 || prof.FloatV != 13.4 || prof.BoostDurationMin != 60 {
+		t.Fatalf("unexpected extended profile values: %+v", prof)
+	}
+}
+
 func TestParseControllerTelemetry75Bytes(t *testing.T) {
 	// Build a valid 75-byte controller response payload (35 words = 70 bytes data)
 	payload := make([]byte, 75)

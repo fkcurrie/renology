@@ -204,9 +204,35 @@ func ParseBatteryType(payload []byte, t *models.Telemetry) error {
 	return nil
 }
 
+// ParseSingleWord parses a 1-word Modbus Read Holding Registers response.
+func ParseSingleWord(payload []byte) (uint16, error) {
+	if len(payload) < 7 {
+		return 0, fmt.Errorf("payload too short for single word: %d bytes", len(payload))
+	}
+	if payload[1] != 0x03 {
+		return 0, fmt.Errorf("unexpected function code: 0x%02X", payload[1])
+	}
+	if payload[2] < 2 {
+		return 0, fmt.Errorf("unexpected byte count for single word: %d", payload[2])
+	}
+	return binary.BigEndian.Uint16(payload[3:5]), nil
+}
+
 // ParseControllerChargeProfile parses read-only Renogy Rover configuration
 // registers 0xE003–0xE012 (16 words = 32 data bytes, 37-byte Modbus RTU frame).
 func ParseControllerChargeProfile(payload []byte) (*models.ControllerChargeProfile, error) {
+	return parseChargeProfileWithOffset(payload, 0, false)
+}
+
+// ParseExtendedControllerChargeProfile parses Renogy Rover configuration
+// registers 0xE002–0xE014 (19 words = 38 data bytes, 43-byte Modbus RTU frame),
+// capturing Nominal Capacity (0xE002), Equalise Duration (0xE011), Boost
+// Duration (0xE012), Equalise Interval (0xE013), and Temp Compensation (0xE014).
+func ParseExtendedControllerChargeProfile(payload []byte) (*models.ControllerChargeProfile, error) {
+	return parseChargeProfileWithOffset(payload, 1, true)
+}
+
+func parseChargeProfileWithOffset(payload []byte, startOffsetWords int, extended bool) (*models.ControllerChargeProfile, error) {
 	if len(payload) < 5 {
 		return nil, fmt.Errorf("payload too short for charge profile: %d bytes", len(payload))
 	}
@@ -214,8 +240,9 @@ func ParseControllerChargeProfile(payload []byte) (*models.ControllerChargeProfi
 		return nil, fmt.Errorf("unexpected function code: 0x%02X", payload[1])
 	}
 	byteCount := int(payload[2])
-	if byteCount < 24 { // Need at least 0xE003..0xE00E (12 words)
-		return nil, fmt.Errorf("unexpected charge profile byte count: %d (expected >= 24)", byteCount)
+	minBytes := (12 + startOffsetWords) * 2
+	if byteCount < minBytes {
+		return nil, fmt.Errorf("unexpected charge profile byte count: %d (expected >= %d)", byteCount, minBytes)
 	}
 	if len(payload) < 3+byteCount+2 {
 		return nil, fmt.Errorf("truncated charge profile frame: expected %d bytes, got %d", 3+byteCount+2, len(payload))
@@ -228,10 +255,17 @@ func ParseControllerChargeProfile(payload []byte) (*models.ControllerChargeProfi
 		}
 		return binary.BigEndian.Uint16(payload[off : off+2])
 	}
+	hasWord := func(idx int) bool {
+		return 3+(idx+1)*2 <= 3+byteCount
+	}
+
+	// Base index for 0xE003 (0 for 0xE003-start reads, 1 for 0xE002-start reads).
+	base := startOffsetWords
 
 	// 0xE003: high byte = system voltage setting (0xFF=Auto, 12/24/36/48), low byte = recognized voltage.
-	sysSettingByte := payload[3]
-	recognizedV := int(payload[4])
+	sysWordOff := 3 + base*2
+	sysSettingByte := payload[sysWordOff]
+	recognizedV := int(payload[sysWordOff+1])
 	sysSetting := "Auto"
 	switch sysSettingByte {
 	case 0xFF, 0:
@@ -245,12 +279,12 @@ func ParseControllerChargeProfile(payload []byte) (*models.ControllerChargeProfi
 
 	// Renogy stores 0xE005–0xE00E in 0.1V units (often 12V-referenced on 24V systems).
 	scale := 1.0
-	boostRaw := word(5) // 0xE008
+	boostRaw := word(base + 5) // 0xE008
 	if recognizedV >= 24 && boostRaw > 0 && boostRaw < 200 {
 		scale = float64(recognizedV) / 12.0
 	}
-	decV := func(idx int) float64 {
-		raw := word(idx)
+	decV := func(rel int) float64 {
+		raw := word(base + rel)
 		if raw == 0 {
 			return 0
 		}
@@ -258,7 +292,7 @@ func ParseControllerChargeProfile(payload []byte) (*models.ControllerChargeProfi
 		return float64(int(v*10+0.5)) / 10.0
 	}
 
-	bCode := word(1) // 0xE004
+	bCode := word(base + 1) // 0xE004
 	bType := fmt.Sprintf("Type %d", bCode)
 	if text, ok := models.BatteryTypeText[bCode]; ok {
 		bType = text
@@ -280,8 +314,23 @@ func ParseControllerChargeProfile(payload []byte) (*models.ControllerChargeProfi
 		OverDischargeV:       decV(10), // 0xE00D
 		OverDischargeLimitV:  decV(11), // 0xE00E
 	}
-	if byteCount >= 32 {
-		prof.BoostDurationMin = int(word(15)) // 0xE012
+	if extended && hasWord(0) {
+		prof.NominalCapacityAh = int(word(0)) // 0xE002
 	}
+	if hasWord(base + 14) {
+		prof.EqualizeDurationMin = int(word(base + 14)) // 0xE011
+	}
+	if hasWord(base + 15) {
+		prof.BoostDurationMin = int(word(base + 15)) // 0xE012
+	}
+	if hasWord(base + 16) {
+		prof.EqualizeIntervalDays = int(word(base + 16)) // 0xE013
+	}
+	if hasWord(base + 17) {
+		tc := int(word(base + 17)) // 0xE014
+		prof.TempCompCoeff = &tc
+		prof.ExtendedProfileRead = true
+	}
+	prof.EvaluateLFPHealth()
 	return prof, nil
 }
