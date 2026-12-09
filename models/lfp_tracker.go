@@ -27,8 +27,9 @@ const (
 	cutoffStepMaxGap       = 16 * time.Minute
 	cutoffDiodeDropMinV    = 0.45
 	cutoffColdTempMaxC     = 8
-	cutoffOpenBoostMinV    = 14.1
+	cutoffOpenBoostMinV    = 13.9
 	cutoffOpenBoostHoldDur = 45 * time.Second
+	cutoffCollapseWindow   = 16 * time.Minute
 )
 
 type voltSample struct {
@@ -81,6 +82,9 @@ type LFPTracker struct {
 	bmsCutoffReason       string
 	bmsCutoffDiodeV       float64
 	openCircuitBoostSince time.Time
+	lastOpenRailV         float64
+	lastOpenRailAt        time.Time
+	lastOpenRailStage     string
 	realChargeTodayWh     float64
 	lastDay               string
 	lastWhToday           int
@@ -251,6 +255,9 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 			tr.bmsCutoffReason = ""
 			tr.bmsCutoffDiodeV = 0
 			tr.openCircuitBoostSince = time.Time{}
+			tr.lastOpenRailV = 0
+			tr.lastOpenRailAt = time.Time{}
+			tr.lastOpenRailStage = ""
 			tr.chargeFlowStreak = 0
 			tr.restingSamples = tr.restingSamples[:0]
 			tr.restingSince = time.Time{}
@@ -270,7 +277,8 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 			}
 		}
 
-		// Signature B: Daytime open-circuit Boost mirage (14.1–14.5V at 0.00A / <=1W PV).
+		// Signature B: Daytime open-circuit Boost mirage (>=13.9V at 0.00A / <=1W PV,
+		// giving clean headroom below USER 14.2V Boost where live terminal sits at 14.1V).
 		if !tr.bmsCutoff && isOpenCircuitBoost {
 			if tr.openCircuitBoostSince.IsZero() {
 				tr.openCircuitBoostSince = ts
@@ -287,24 +295,38 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 			tr.openCircuitBoostSince = time.Time{}
 		}
 
-		// Signature C: Instantaneous collapse from open-circuit Boost (>=14.0V at 0W)
+		// Signature C: Collapse from recent open-circuit Boost (>=13.9V at 0W)
 		// or USER-mode open-circuit Floating (>=13.3V at 0W, drop >=0.75V) down to
-		// body-diode voltage (<=12.5V) within <=16 min as afternoon PV dims.
-		if !tr.bmsCutoff && tr.hasPrev && rawDt > 0 && rawDt <= cutoffStepMaxGap &&
-			tr.prev.PVPower <= 1 && tr.prev.BatteryCurrent <= 0.05 &&
-			t.BatteryVoltage <= 12.5 && t.PVPower <= 1 {
-			prevBoostCollapse := tr.prev.BatteryVoltage >= 14.0
-			prevFloatCollapse := strings.EqualFold(tr.prev.ChargingStatus, "Floating") &&
-				tr.prev.BatteryVoltage >= 13.3 && (tr.prev.BatteryVoltage-t.BatteryVoltage) >= 0.75 &&
+		// body-diode voltage (<=12.5V) within <=16 min as afternoon PV dims —
+		// using a rolling peak window so two-step 30s falls (e.g. 14.3V -> 13.0V -> 12.3V)
+		// are still caught cleanly.
+		if !tr.bmsCutoff && !tr.lastOpenRailAt.IsZero() &&
+			ts.Sub(tr.lastOpenRailAt) > 0 && ts.Sub(tr.lastOpenRailAt) <= cutoffCollapseWindow &&
+			t.BatteryVoltage <= 12.5 && t.PVPower <= 1 && t.BatteryCurrent <= 0.05 {
+			prevBoostCollapse := tr.lastOpenRailV >= cutoffOpenBoostMinV
+			prevFloatCollapse := strings.EqualFold(tr.lastOpenRailStage, "Floating") &&
+				tr.lastOpenRailV >= 13.3 && (tr.lastOpenRailV-t.BatteryVoltage) >= 0.75 &&
 				tr.realChargeTodayWh < 20 && t.PowerGenerationTodayWh < 20
 			if prevBoostCollapse || prevFloatCollapse {
-				stage := tr.prev.ChargingStatus
+				stage := tr.lastOpenRailStage
 				if stage == "" {
 					stage = "Boost"
 				}
 				tr.enterBMSCutoff(ts, t.BatteryVoltage,
-					fmt.Sprintf("BMS charge cutoff active (%.1fV %s collapsed to %.1fV diode drop)", tr.prev.BatteryVoltage, stage, t.BatteryVoltage))
+					fmt.Sprintf("BMS charge cutoff active (%.1fV %s collapsed to %.1fV diode drop)", tr.lastOpenRailV, stage, t.BatteryVoltage))
 			}
+		}
+
+		// Track recent open-circuit rail peak for Signature C; clear on real charging current.
+		if isActivelyFlowing {
+			tr.lastOpenRailV = 0
+			tr.lastOpenRailAt = time.Time{}
+			tr.lastOpenRailStage = ""
+		} else if t.PVPower <= 1 && t.BatteryCurrent <= 0.05 &&
+			(t.BatteryVoltage >= cutoffOpenBoostMinV || (strings.EqualFold(t.ChargingStatus, "Floating") && t.BatteryVoltage >= 13.3)) {
+			tr.lastOpenRailV = t.BatteryVoltage
+			tr.lastOpenRailAt = ts
+			tr.lastOpenRailStage = t.ChargingStatus
 		}
 	} else {
 		// Refresh cutoff reason and track diode floor when transitioning between daytime

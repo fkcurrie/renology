@@ -312,6 +312,43 @@ func TestControllerChargeProfileEvaluateLFPHealth(t *testing.T) {
 	}
 }
 
+func TestLFPTrackerUserBoost14_0AndTwoStepSunsetCollapse(t *testing.T) {
+	// 1. USER 14.2V Boost dipping to 14.0V (0.1V below 14.1V) at 0W must still trip Signature B.
+	tr1 := NewLFPTracker(NominalBankWh)
+	base := time.Date(2026, 12, 9, 14, 50, 0, 0, time.UTC)
+	for i := 0; i < 4; i++ {
+		s := &Telemetry{
+			Timestamp:           base.Add(time.Duration(i*20) * time.Second),
+			BatteryType:         "User (Custom)",
+			BatteryVoltage:      14.0,
+			PVVoltage:           40.0,
+			PVPower:             0,
+			BatteryTemperatureC: 5,
+			ChargingStatus:      "Boost",
+		}
+		tr1.Observe(s)
+		if i == 3 && !s.BMSChargeCutoff {
+			t.Fatalf("expected 14.0V open-circuit USER Boost at 0W for 60s to detect BMS cutoff")
+		}
+	}
+
+	// 2. Two-step 30-second sunset collapse (matching Dec 6 15:05:57 -> 15:06:12 -> 15:06:27:
+	//    14.1V Boost -> 13.0V Boost -> 12.3V MPPT) must still trip Signature C.
+	tr2 := NewLFPTracker(NominalBankWh)
+	sunset := time.Date(2026, 12, 6, 15, 5, 57, 0, time.UTC)
+	samples := []Telemetry{
+		{Timestamp: sunset, BatteryType: "User (Custom)", BatteryVoltage: 14.1, PVVoltage: 27.0, PVPower: 0, ChargingStatus: "Boost", BatteryTemperatureC: 5},
+		{Timestamp: sunset.Add(15 * time.Second), BatteryType: "User (Custom)", BatteryVoltage: 13.0, PVVoltage: 16.8, PVPower: 0, ChargingStatus: "Boost", BatteryTemperatureC: 5},
+		{Timestamp: sunset.Add(30 * time.Second), BatteryType: "User (Custom)", BatteryVoltage: 12.3, PVVoltage: 12.0, PVPower: 0, ChargingStatus: "MPPT", BatteryTemperatureC: 5},
+	}
+	for i := range samples {
+		tr2.Observe(&samples[i])
+	}
+	if !samples[2].BMSChargeCutoff {
+		t.Fatalf("expected two-step 14.1V -> 13.0V -> 12.3V sunset collapse to trigger Signature C")
+	}
+}
+
 func TestLFPTrackerTracksGenuineHeavyDischargeWithoutFalseCutoff(t *testing.T) {
 	tr := NewLFPTracker(NominalBankWh)
 	base := time.Date(2026, 11, 30, 18, 0, 0, 0, time.UTC)
