@@ -591,8 +591,26 @@ func (s *Server) handleCameraStatus(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(resp)
 }
 
-// isValidDashboardOrigin verifies that a request originates from an authorized dashboard.
-func (s *Server) isValidDashboardOrigin(originHeader, refererHeader string) bool {
+// requireCloudTokenAuth validates the configured CloudToken via constant-time
+// comparison. In CloudRelay mode it always fails closed if CloudToken is empty.
+func (s *Server) requireCloudTokenAuth(r *http.Request) bool {
+	if s.config.CloudToken == "" {
+		return !s.config.CloudRelay
+	}
+	token := r.Header.Get("X-Renology-Token")
+	if token == "" {
+		authHeader := r.Header.Get("Authorization")
+		if strings.HasPrefix(authHeader, "Bearer ") {
+			token = strings.TrimPrefix(authHeader, "Bearer ")
+		}
+	}
+	return token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.config.CloudToken)) == 1
+}
+
+// isValidDashboardOrigin verifies that a request originates from this exact
+// dashboard host, solar.sfle.ca, configured DashboardURL, or local loopback
+// (never a blanket *.run.app wildcard).
+func (s *Server) isValidDashboardOrigin(r *http.Request, originHeader, refererHeader string) bool {
 	rawURL := originHeader
 	if rawURL == "" {
 		rawURL = refererHeader
@@ -606,7 +624,7 @@ func (s *Server) isValidDashboardOrigin(originHeader, refererHeader string) bool
 		return false
 	}
 
-	hostname := parsed.Hostname()
+	hostname := strings.ToLower(parsed.Hostname())
 	if hostname == "" {
 		return false
 	}
@@ -621,9 +639,20 @@ func (s *Server) isValidDashboardOrigin(originHeader, refererHeader string) bool
 		return true
 	}
 
-	// Allow Cloud Run generated hostnames (*.run.app)
-	if strings.HasSuffix(hostname, ".run.app") {
-		return true
+	// Allow exact match against the current request Host (handles the deployed
+	// Cloud Run URL without trusting arbitrary third-party *.run.app origins).
+	if r != nil && r.Host != "" {
+		reqHost := r.Host
+		if u, err := url.Parse("https://" + reqHost); err == nil && strings.EqualFold(hostname, u.Hostname()) {
+			return true
+		}
+	}
+
+	// Allow explicitly configured DashboardURL host.
+	if s.config.DashboardURL != "" {
+		if u, err := url.Parse(s.config.DashboardURL); err == nil && u.Hostname() != "" && strings.EqualFold(hostname, u.Hostname()) {
+			return true
+		}
 	}
 
 	return false
@@ -690,7 +719,7 @@ func (s *Server) handleCameraTicket(w http.ResponseWriter, r *http.Request) {
 	// Validate Origin / Referer from Cloud Run dashboard
 	origin := r.Header.Get("Origin")
 	referer := r.Header.Get("Referer")
-	if !s.isValidDashboardOrigin(origin, referer) {
+	if !s.isValidDashboardOrigin(r, origin, referer) {
 		http.Error(w, `{"error":"Unauthorized request origin. Tickets are only issued from the Cloud Run dashboard"}`, http.StatusForbidden)
 		return
 	}
@@ -722,16 +751,9 @@ func (s *Server) handleCameraTicket(w http.ResponseWriter, r *http.Request) {
 
 // handleCameraWaitRequest is long-polled by the edge worker to wait for active viewers.
 func (s *Server) handleCameraWaitRequest(w http.ResponseWriter, r *http.Request) {
-	if s.config.CloudToken != "" || s.config.CloudRelay {
-		token := r.Header.Get("X-Renology-Token")
-		if token == "" {
-			authHeader := r.Header.Get("Authorization")
-			token = strings.TrimPrefix(authHeader, "Bearer ")
-		}
-		if s.config.CloudToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.config.CloudToken)) != 1 {
-			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-			return
-		}
+	if !s.requireCloudTokenAuth(r) {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
 	}
 
 	if s.notifier != nil {
@@ -759,16 +781,9 @@ func (s *Server) handleCameraIngress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if s.config.CloudToken != "" || s.config.CloudRelay {
-		token := r.Header.Get("X-Renology-Token")
-		if token == "" {
-			authHeader := r.Header.Get("Authorization")
-			token = strings.TrimPrefix(authHeader, "Bearer ")
-		}
-		if s.config.CloudToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.config.CloudToken)) != 1 {
-			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-			return
-		}
+	if !s.requireCloudTokenAuth(r) {
+		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+		return
 	}
 
 	if s.notifier != nil {
@@ -807,7 +822,7 @@ func (s *Server) handleCameraStream(w http.ResponseWriter, r *http.Request) {
 	// Validate origin or referer if provided
 	origin := r.Header.Get("Origin")
 	referer := r.Header.Get("Referer")
-	if (origin != "" || referer != "") && !s.isValidDashboardOrigin(origin, referer) {
+	if (origin != "" || referer != "") && !s.isValidDashboardOrigin(r, origin, referer) {
 		http.Error(w, `{"error":"Forbidden: invalid dashboard origin"}`, http.StatusForbidden)
 		return
 	}
@@ -837,22 +852,17 @@ func (s *Server) handleCameraEvents(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost {
-		// Handle event upload from Edge host
-		if s.config.CloudToken != "" || s.config.CloudRelay {
-			token := r.Header.Get("X-Renology-Token")
-			if token == "" {
-				authHeader := r.Header.Get("Authorization")
-				token = strings.TrimPrefix(authHeader, "Bearer ")
-			}
-			if s.config.CloudToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.config.CloudToken)) != 1 {
-				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
-				return
-			}
+		// Handle event upload from Edge host (always fail closed in CloudRelay mode)
+		if !s.requireCloudTokenAuth(r) {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
 		}
 
-		err := r.ParseMultipartForm(50 * 1024 * 1024) // 50MB max
+		// Bound total multipart upload to 55MB to prevent disk/memory exhaustion DoS
+		r.Body = http.MaxBytesReader(w, r.Body, 55*1024*1024)
+		err := r.ParseMultipartForm(16 * 1024 * 1024)
 		if err != nil {
-			http.Error(w, fmt.Sprintf(`{"error":"failed to parse form: %v"}`, err), http.StatusBadRequest)
+			writeNotificationJSON(w, http.StatusBadRequest, map[string]string{"error": "failed to parse multipart upload"})
 			return
 		}
 
@@ -863,9 +873,13 @@ func (s *Server) handleCameraEvents(w http.ResponseWriter, r *http.Request) {
 		}
 		defer file.Close()
 
-		videoBytes, err := io.ReadAll(file)
+		videoBytes, err := io.ReadAll(io.LimitReader(file, 50*1024*1024+1))
 		if err != nil {
 			http.Error(w, `{"error":"failed to read video file"}`, http.StatusInternalServerError)
+			return
+		}
+		if len(videoBytes) > 50*1024*1024 {
+			http.Error(w, `{"error":"video exceeds 50MB limit"}`, http.StatusRequestEntityTooLarge)
 			return
 		}
 
@@ -931,6 +945,10 @@ func (s *Server) handleCameraEventTrigger(w http.ResponseWriter, r *http.Request
 		http.Error(w, `{"error":"POST method required"}`, http.StatusMethodNotAllowed)
 		return
 	}
+	if !s.isAllowedNotificationMutationOrigin(r) {
+		writeNotificationJSON(w, http.StatusForbidden, map[string]string{"error": "unauthorized origin"})
+		return
+	}
 
 	var reqBody struct {
 		Type       string  `json:"type"`
@@ -938,7 +956,7 @@ func (s *Server) handleCameraEventTrigger(w http.ResponseWriter, r *http.Request
 		Summary    string  `json:"summary"`
 		PreRollSec float64 `json:"pre_roll_sec"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&reqBody)
+	_ = json.NewDecoder(io.LimitReader(r.Body, 8*1024)).Decode(&reqBody)
 
 	if reqBody.Type == "" {
 		reqBody.Type = "manual"

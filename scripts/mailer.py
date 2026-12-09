@@ -51,9 +51,9 @@ def load_config():
         # Create default config file for user
         DEFAULT_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         try:
-            with open(DEFAULT_CONFIG_PATH, "w", encoding="utf-8") as f:
+            fd = os.open(DEFAULT_CONFIG_PATH, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
                 json.dump(config, f, indent=2)
-            os.chmod(DEFAULT_CONFIG_PATH, 0o600)
         except Exception as e:
             pass
 

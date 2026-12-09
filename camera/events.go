@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"sync"
 	"time"
@@ -114,8 +115,19 @@ func (s *EventStore) List(limit int, triggerType string) []CameraEvent {
 	return list
 }
 
+var safeEventIDPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+// IsSafeEventID validates that a camera event identifier contains only safe
+// filename characters and cannot traverse directories.
+func IsSafeEventID(id string) bool {
+	return safeEventIDPattern.MatchString(id)
+}
+
 // Get returns the event metadata and the absolute file path to its MP4 file.
 func (s *EventStore) Get(id string) (*CameraEvent, string, error) {
+	if !IsSafeEventID(id) {
+		return nil, "", fmt.Errorf("invalid event id")
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -133,15 +145,15 @@ func (s *EventStore) Save(evt CameraEvent, mp4Data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if evt.ID == "" {
-		evt.ID = generateEventID(evt.Timestamp, evt.TriggerType)
-	}
 	if evt.Timestamp.IsZero() {
 		evt.Timestamp = time.Now()
 	}
+	if !IsSafeEventID(evt.ID) {
+		evt.ID = generateEventID(evt.Timestamp, evt.TriggerType)
+	}
 
 	filePath := filepath.Join(s.dir, evt.ID+".mp4")
-	if err := os.WriteFile(filePath, mp4Data, 0644); err != nil {
+	if err := os.WriteFile(filePath, mp4Data, 0600); err != nil {
 		return fmt.Errorf("failed to save event MP4: %w", err)
 	}
 

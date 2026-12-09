@@ -244,6 +244,10 @@ func (s *Server) handleAdvisorRun(w http.ResponseWriter, r *http.Request) {
 		writeNotificationJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST required"})
 		return
 	}
+	if !s.isAllowedNotificationMutationOrigin(r) {
+		writeNotificationJSON(w, http.StatusForbidden, map[string]string{"error": "unauthorized origin"})
+		return
+	}
 	if s.config.CloudRelay || s.advisorEngine == nil {
 		writeNotificationJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "manual advisor refresh runs on the cottage edge host; hourly reports sync automatically"})
 		return

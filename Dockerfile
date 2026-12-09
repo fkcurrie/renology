@@ -1,5 +1,5 @@
 # Multi-stage production Dockerfile for Renology Cloud Relay on Google Cloud Run
-FROM golang:alpine AS builder
+FROM golang:1.26.12-alpine AS builder
 
 # Install build dependencies for CGO (SQLite)
 RUN apk add --no-cache gcc musl-dev
@@ -17,9 +17,9 @@ COPY . .
 RUN CGO_ENABLED=1 GOOS=linux go build -ldflags="-w -s" -o /renology main.go
 
 # --- Minimal Runtime Image ---
-FROM alpine:3.20
+FROM alpine:3.23
 
-RUN apk add --no-cache ca-certificates tzdata
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata
 
 # Create unprivileged application user
 RUN addgroup -S renology && adduser -S -G renology -u 10001 renology

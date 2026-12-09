@@ -206,8 +206,7 @@ TASK:
             "ionice", "-c", "3",
             "/home/fcurrie/.local/bin/agy",
             "--agent", "renology-troubleshooter",
-            "--model", "gemini-3.8-flash-high",
-            "--dangerously-skip-permissions",
+            "--model", "gemini-4-argon",
             "--print", prompt
         ]
         res = subprocess.run(cmd, cwd=str(BASE_DIR), capture_output=True, text=True, timeout=120)

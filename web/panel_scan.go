@@ -3,7 +3,6 @@ package web
 import (
 	"bytes"
 	"context"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -151,26 +150,19 @@ func (s *Server) handlePanelScanImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) authorizePanelScanReport(r *http.Request) bool {
-	if s.config.CloudToken != "" {
-		token := r.Header.Get("X-Renology-Token")
-		if token == "" {
-			token = strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		}
-		if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.config.CloudToken)) == 1 {
-			return true
-		}
-		// On Cloud Relay, always require valid CloudToken.
-		if s.config.CloudRelay {
-			return false
-		}
+	// On Cloud Relay, always fail closed and require a valid CloudToken.
+	if s.config.CloudRelay {
+		return s.requireCloudTokenAuth(r)
+	}
+	if s.config.CloudToken != "" && s.requireCloudTokenAuth(r) {
+		return true
 	}
 	// On local edge Surface Go 2, allow direct loopback callers (anran-beemonitor).
 	remote := r.RemoteAddr
 	return strings.HasPrefix(remote, "127.0.0.1:") ||
 		strings.HasPrefix(remote, "[::1]:") ||
 		remote == "127.0.0.1" ||
-		remote == "::1" ||
-		s.config.CloudToken == ""
+		remote == "::1"
 }
 
 func (s *Server) handlePanelScanReport(w http.ResponseWriter, r *http.Request) {

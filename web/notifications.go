@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strconv"
 	"strings"
@@ -45,11 +46,14 @@ func (s *Server) isAllowedNotificationMutationOrigin(r *http.Request) bool {
 	}
 	origin := r.Header.Get("Origin")
 	referer := r.Header.Get("Referer")
+	if strings.EqualFold(r.Header.Get("Sec-Fetch-Site"), "cross-site") {
+		return false
+	}
 	if origin == "" && referer == "" {
 		// Same-origin non-browser or unit test requests omit Origin/Referer.
 		return true
 	}
-	return s.isValidDashboardOrigin(origin, referer)
+	return s.isValidDashboardOrigin(r, origin, referer)
 }
 
 func (s *Server) handleNotificationsList(w http.ResponseWriter, r *http.Request) {
@@ -474,17 +478,41 @@ func (s *Server) handleDailySummaryNow(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var allowedRenologyPushHosts = []string{
+	"fcm.googleapis.com",
+	"android.googleapis.com",
+	".push.services.mozilla.com",
+	".push.apple.com",
+	".notify.windows.com",
+	".webpush.opera.com",
+}
+
 func isValidPushEndpoint(raw string) bool {
 	if raw == "" || len(raw) > 2048 {
 		return false
 	}
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" {
+	if err != nil || !strings.EqualFold(u.Scheme, "https") || u.Host == "" || u.User != nil {
 		return false
 	}
-	if u.Scheme == "https" {
-		return true
+	if p := u.Port(); p != "" && p != "443" {
+		return false
 	}
-	host := u.Hostname()
-	return u.Scheme == "http" && (host == "localhost" || host == "127.0.0.1")
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if host == "" {
+		return false
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return false
+	}
+	for _, suf := range allowedRenologyPushHosts {
+		if strings.HasPrefix(suf, ".") {
+			if strings.HasSuffix(host, suf) && len(host) > len(suf) {
+				return true
+			}
+		} else if host == suf {
+			return true
+		}
+	}
+	return false
 }

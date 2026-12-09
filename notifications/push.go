@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
@@ -127,7 +129,7 @@ func DeliverToSubscriptions(ctx context.Context, st Store, subs []PushSubscripti
 	// so Doze / Adaptive Battery never delays or suppresses phone notifications.
 	urgency := webpush.UrgencyHigh
 
-	httpClient := &http.Client{Timeout: 15 * time.Second}
+	httpClient := newSafePushHTTPClient(15 * time.Second)
 
 	var (
 		mu  sync.Mutex
@@ -193,6 +195,47 @@ func DeliverToSubscriptions(ctx context.Context, st Store, subs []PushSubscripti
 	}
 	wg.Wait()
 	return res, nil
+}
+
+func newSafePushHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
+	tr := &http.Transport{
+		Proxy: nil,
+		DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(address)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			if err != nil {
+				return nil, err
+			}
+			var allowed []net.IP
+			for _, ipAddr := range ips {
+				addr, ok := netip.AddrFromSlice(ipAddr.IP)
+				if !ok {
+					return nil, fmt.Errorf("invalid IP resolved for %s", host)
+				}
+				addr = addr.Unmap()
+				if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+					return nil, fmt.Errorf("blocked push delivery to private/local IP %s", addr.String())
+				}
+				allowed = append(allowed, ipAddr.IP)
+			}
+			if len(allowed) == 0 {
+				return nil, fmt.Errorf("no routable IP resolved for %s", host)
+			}
+			return dialer.DialContext(ctx, network, net.JoinHostPort(allowed[0].String(), port))
+		},
+		TLSHandshakeTimeout: 8 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 }
 
 // ParseDeviceLabel derives a concise human-readable label (e.g. "Android Chrome")
