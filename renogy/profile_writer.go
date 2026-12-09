@@ -16,6 +16,7 @@ import (
 type RoverModbusTransport interface {
 	ReadExtendedProfile(ctx context.Context) (*models.ControllerChargeProfile, error)
 	WriteSingleRegister(ctx context.Context, reg, val uint16) error
+	WriteMultipleRegisters(ctx context.Context, startReg uint16, values []uint16) error
 }
 
 // RoverProfileTarget defines a validated custom LiFePO4 target profile for a
@@ -70,9 +71,9 @@ type ProfileApplyResult struct {
 func ConservativeLFP170Target() RoverProfileTarget {
 	return RoverProfileTarget{
 		Name:                 "lfp-170-conservative",
-		Description:          "USER mode conservative longevity profile for Renogy 12V 170Ah LiFePO4 (Boost 14.2V/60m, Float 13.4V, OVD 14.8V, ChgLim 14.6V, Eq OFF, TempComp 0)",
+		Description:          "USER mode (0xE004=0) conservative longevity profile for Renogy 12V 170Ah LiFePO4 (Boost 14.2V/60m, Float 13.4V, OVD 14.8V, ChgLim 14.6V, Eq OFF, TempComp 0)",
 		SystemVoltageV:       12,
-		BatteryTypeCode:      5, // USER (Custom)
+		BatteryTypeCode:      0, // 0 = Self-customized / USER on SRNE/Renogy Rover
 		OverVoltageV:         14.8,
 		ChargingLimitV:       14.6,
 		EqualizeV:            14.2,
@@ -106,8 +107,8 @@ func (t RoverProfileTarget) Validate() error {
 	if t.SystemVoltageV != 12 {
 		return fmt.Errorf("only 12V targets are supported by guarded writer (got %dV)", t.SystemVoltageV)
 	}
-	if t.BatteryTypeCode != 5 {
-		return fmt.Errorf("target battery type must be USER (5), got %d", t.BatteryTypeCode)
+	if t.BatteryTypeCode != 0 && t.BatteryTypeCode != 5 {
+		return fmt.Errorf("target battery type must be USER (0 or 5), got %d", t.BatteryTypeCode)
 	}
 	if t.TempCompCoeff != 0 {
 		return fmt.Errorf("temp compensation MUST be 0 mV/°C/2V for LiFePO4 (got %d)", t.TempCompCoeff)
@@ -238,14 +239,14 @@ func PlanVoltageWrites(cur *models.ControllerChargeProfile, t RoverProfileTarget
 func PlanWrites(cur *models.ControllerChargeProfile, t RoverProfileTarget) []RegisterWrite {
 	var plan []RegisterWrite
 
-	// 1. Switch Battery Type to USER (5) first so custom registers unlock.
+	// 1. Switch Battery Type to USER (0) first so custom registers unlock.
 	if cur.BatteryTypeCode != t.BatteryTypeCode {
 		plan = append(plan, RegisterWrite{
 			Register:    0xE004,
 			RegisterHex: "0xE004",
 			Name:        "Battery Type",
 			Before:      fmt.Sprintf("%d (%s)", cur.BatteryTypeCode, cur.BatteryType),
-			After:       fmt.Sprintf("%d (Custom / USER)", t.BatteryTypeCode),
+			After:       fmt.Sprintf("%d (User / Custom)", t.BatteryTypeCode),
 			RawValue:    t.BatteryTypeCode,
 		})
 	}
@@ -407,14 +408,14 @@ func ApplyRoverProfile(ctx context.Context, transport RoverModbusTransport, targ
 		return nil
 	}
 
-	// Step 1: Enter USER mode (0xE004 = 5) if not already there.
+	// Step 1: Enter USER mode (0xE004 = 0) if not already there.
 	if before.BatteryTypeCode != target.BatteryTypeCode {
 		if err := execWrite(RegisterWrite{
 			Register:    0xE004,
 			RegisterHex: "0xE004",
 			Name:        "Battery Type",
 			Before:      fmt.Sprintf("%d (%s)", before.BatteryTypeCode, before.BatteryType),
-			After:       fmt.Sprintf("%d (Custom / USER)", target.BatteryTypeCode),
+			After:       fmt.Sprintf("%d (User / Custom)", target.BatteryTypeCode),
 			RawValue:    target.BatteryTypeCode,
 		}); err != nil {
 			// Failed before leaving original preset; no rollback needed.
@@ -441,7 +442,7 @@ func ApplyRoverProfile(ctx context.Context, transport RoverModbusTransport, targ
 		return rollbackToLI(fmt.Errorf("post-USER read-back failed: %w", err))
 	}
 
-	// Step 4: Apply monotonic-safe voltage setpoints and Boost duration.
+	// Step 4: Apply monotonic-safe voltage setpoints and Boost duration via 0x06.
 	for _, w := range PlanVoltageWrites(postUser, target) {
 		if err := execWrite(w); err != nil {
 			return rollbackToLI(err)
@@ -461,6 +462,9 @@ func ApplyRoverProfile(ctx context.Context, transport RoverModbusTransport, targ
 	}
 
 	// Step 5: Settle, read back full 0xE002–0xE014 block, and verify every register.
+	// If single-register 0x06 writes didn't commit on this firmware, try one
+	// atomic Function 0x10 (Write Multiple Registers 0xE004..0xE014) block write
+	// preserving 0xE00F/0xE010 before falling back to automatic LI rollback.
 	if settleDelay > 0 {
 		time.Sleep(settleDelay)
 	}
@@ -468,10 +472,55 @@ func ApplyRoverProfile(ctx context.Context, transport RoverModbusTransport, targ
 	if err != nil {
 		return rollbackToLI(fmt.Errorf("final verification read-back failed: %w", err))
 	}
-	res.After = after
-	if err := VerifyProfile(after, target); err != nil {
-		return rollbackToLI(fmt.Errorf("final verification failed: %w", err))
+	if verifyErr := VerifyProfile(after, target); verifyErr != nil {
+		rawE00F := postUser.RawE00F
+		if rawE00F == 0 {
+			rawE00F = before.RawE00F
+		}
+		if rawE00F == 0 {
+			rawE00F = 0x6432
+		}
+		rawE010 := postUser.RawE010
+		if rawE010 == 0 {
+			rawE010 = before.RawE010
+		}
+		if rawE010 == 0 {
+			rawE010 = 5
+		}
+		block := []uint16{
+			target.BatteryTypeCode,                 // 0xE004
+			decVToRaw(target.OverVoltageV),         // 0xE005
+			decVToRaw(target.ChargingLimitV),       // 0xE006
+			decVToRaw(target.EqualizeV),            // 0xE007
+			decVToRaw(target.BoostV),               // 0xE008
+			decVToRaw(target.FloatV),               // 0xE009
+			decVToRaw(target.BoostReturnV),         // 0xE00A
+			decVToRaw(target.OverDischargeReturnV), // 0xE00B
+			decVToRaw(target.UnderVoltageWarnV),    // 0xE00C
+			decVToRaw(target.OverDischargeV),       // 0xE00D
+			decVToRaw(target.OverDischargeLimitV),  // 0xE00E
+			rawE00F,                                // 0xE00F (preserved)
+			rawE010,                                // 0xE010 (preserved)
+			uint16(target.EqualizeDurationMin),     // 0xE011
+			uint16(target.BoostDurationMin),        // 0xE012
+			uint16(target.EqualizeIntervalDays),    // 0xE013
+			uint16(target.TempCompCoeff),           // 0xE014
+		}
+		if multiErr := transport.WriteMultipleRegisters(ctx, 0xE004, block); multiErr != nil {
+			return rollbackToLI(fmt.Errorf("0x06 verification failed (%v) and 0x10 fallback failed: %w", verifyErr, multiErr))
+		}
+		if settleDelay > 0 {
+			time.Sleep(settleDelay)
+		}
+		after, err = transport.ReadExtendedProfile(ctx)
+		if err != nil {
+			return rollbackToLI(fmt.Errorf("post-0x10 verification read-back failed: %w", err))
+		}
+		if err := VerifyProfile(after, target); err != nil {
+			return rollbackToLI(fmt.Errorf("final verification failed after 0x10 write: %w", err))
+		}
 	}
+	res.After = after
 	res.Verified = true
 	return res, nil
 }

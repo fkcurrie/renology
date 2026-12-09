@@ -3171,7 +3171,21 @@
       // Update Device Header
       if (t.device_name && elDeviceName) elDeviceName.textContent = t.device_name;
       if (t.model && elModel) elModel.textContent = t.model;
-      if (t.battery_type && elBattType) elBattType.textContent = t.battery_type;
+      if (elBattType) {
+        const prof = t.controller_profile;
+        const capAh = Number(t.battery_capacity_ah) > 0 ? Number(t.battery_capacity_ah) : 170;
+        const btLower = String(t.battery_type || '').toLowerCase();
+        const isUser = (prof && (prof.battery_type_code === 0 || prof.battery_type_code === 5)) ||
+          btLower.includes('user') || btLower.includes('custom');
+        const isLi = (prof && prof.battery_type_code === 4) || btLower.includes('lithium') || btLower.includes('lfp');
+        if (isUser) {
+          elBattType.textContent = `${capAh}Ah LiFePO4 · USER`;
+        } else if (isLi) {
+          elBattType.textContent = `${capAh}Ah LiFePO4 · LI`;
+        } else if (t.battery_type) {
+          elBattType.textContent = t.battery_type;
+        }
+      }
       if (t.charging_status && elChargingState) {
         if (t.charging_status === 'MPPT') {
           elChargingState.textContent = 'Smart Solar Active';
@@ -3284,7 +3298,9 @@
       if (elBattHealthRating) {
         const prof = t.controller_profile;
         if (prof && prof.boost_v) {
-          const modeLabel = prof.battery_type_code === 5 ? 'USER' : (prof.battery_type_code === 4 ? 'LI' : (prof.battery_type || 'LFP'));
+          const modeLabel = (prof.battery_type_code === 0 || prof.battery_type_code === 5)
+            ? 'USER'
+            : (prof.battery_type_code === 4 ? 'LI' : (prof.battery_type || 'LFP'));
           const health = String(prof.health_status || '').toLowerCase();
           const tcTxt = prof.temp_comp_coeff != null
             ? (prof.temp_comp_coeff === 0 ? '0mV (OFF)' : `-${prof.temp_comp_coeff}mV`)

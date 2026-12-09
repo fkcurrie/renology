@@ -317,6 +317,12 @@ func parseChargeProfileWithOffset(payload []byte, startOffsetWords int, extended
 	if extended && hasWord(0) {
 		prof.NominalCapacityAh = int(word(0)) // 0xE002
 	}
+	if hasWord(base + 12) {
+		prof.RawE00F = word(base + 12) // 0xE00F
+	}
+	if hasWord(base + 13) {
+		prof.RawE010 = word(base + 13) // 0xE010
+	}
 	if hasWord(base + 14) {
 		prof.EqualizeDurationMin = int(word(base + 14)) // 0xE011
 	}

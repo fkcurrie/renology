@@ -77,6 +77,27 @@ func BuildWriteSingleRequest(deviceID byte, register uint16, value uint16) []byt
 	return buf
 }
 
+// BuildWriteMultipleRequest builds a Modbus RTU Write Multiple Registers
+// (function 0x10) frame: [DevID, 0x10, StartHi, StartLo, QtyHi, QtyLo, ByteCount, Data..., CRCLo, CRCHi].
+func BuildWriteMultipleRequest(deviceID byte, startRegister uint16, values []uint16) []byte {
+	qty := uint16(len(values))
+	byteCount := byte(len(values) * 2)
+	buf := make([]byte, 7, 7+int(byteCount)+2)
+	buf[0] = deviceID
+	buf[1] = 0x10 // Write Multiple Registers
+	buf[2] = byte((startRegister >> 8) & 0xFF)
+	buf[3] = byte(startRegister & 0xFF)
+	buf[4] = byte((qty >> 8) & 0xFF)
+	buf[5] = byte(qty & 0xFF)
+	buf[6] = byteCount
+	for _, v := range values {
+		buf = append(buf, byte((v>>8)&0xFF), byte(v&0xFF))
+	}
+	crcLow, crcHigh := CRC16Modbus(buf)
+	buf = append(buf, crcLow, crcHigh)
+	return buf
+}
+
 // ValidateCRC verifies whether a Modbus RTU frame ends with a valid CRC16.
 // Any valid Modbus RTU response frame must be at least 5 bytes (DevID + Func + ByteCount/Code + 2xCRC).
 func ValidateCRC(frame []byte) bool {

@@ -521,6 +521,76 @@ func (c *Client) WriteSingleRegister(ctx context.Context, reg, val uint16) error
 	return c.sendModbusWriteSingle(ctx, reg, val, 2500*time.Millisecond)
 }
 
+// WriteMultipleRegisters sends a Modbus Function 0x10 (Write Multiple Registers)
+// frame chunked into <=20-byte BLE GATT packets and verifies the 8-byte echo.
+func (c *Client) WriteMultipleRegisters(ctx context.Context, startReg uint16, values []uint16) error {
+	if len(values) == 0 {
+		return fmt.Errorf("empty register write slice")
+	}
+	time.Sleep(interFrameDelay)
+	req := modbus.BuildWriteMultipleRequest(c.config.DeviceID, startReg, values)
+
+	for len(c.respChan) > 0 {
+		<-c.respChan
+	}
+	c.mu.Lock()
+	c.chunkBuffer = c.chunkBuffer[:0]
+	c.expectedLen = 0
+	writeChar := c.writeChar
+	c.mu.Unlock()
+
+	if writeChar == nil {
+		return fmt.Errorf("write characteristic not available")
+	}
+	if c.config.Verbose {
+		log.Printf("[Renogy] TX WriteMultiple 0x%04X (%d regs): %X", startReg, len(values), req)
+	}
+
+	// BT-1 default ATT MTU payload is 20 bytes; split long 0x10 frames cleanly.
+	const maxChunk = 20
+	for off := 0; off < len(req); off += maxChunk {
+		end := off + maxChunk
+		if end > len(req) {
+			end = len(req)
+		}
+		if _, err := writeChar.WriteWithoutResponse(req[off:end]); err != nil {
+			return fmt.Errorf("write characteristic chunk [%d:%d]: %w", off, end, err)
+		}
+		if end < len(req) {
+			time.Sleep(25 * time.Millisecond)
+		}
+	}
+
+	timer := time.NewTimer(3 * time.Second)
+	defer timer.Stop()
+
+	select {
+	case resp := <-c.respChan:
+		if !modbus.ValidateCRC(resp) {
+			return fmt.Errorf("CRC mismatch in 0x10 write response (%X)", resp)
+		}
+		if c.config.Verbose {
+			log.Printf("[Renogy] RX WriteMultiple Response: %X", resp)
+		}
+		if len(resp) == 5 && (resp[1]&0x80) != 0 {
+			return fmt.Errorf("modbus exception 0x%02X on 0x10 write at 0x%04X (%d regs)", resp[2], startReg, len(values))
+		}
+		if len(resp) < 8 || resp[1] != 0x10 {
+			return fmt.Errorf("unexpected 0x10 write response frame (%X)", resp)
+		}
+		echoStart := uint16(resp[2])<<8 | uint16(resp[3])
+		echoQty := uint16(resp[4])<<8 | uint16(resp[5])
+		if echoStart != startReg || int(echoQty) != len(values) {
+			return fmt.Errorf("0x10 echo mismatch: sent 0x%04X x%d, got 0x%04X x%d", startReg, len(values), echoStart, echoQty)
+		}
+		return nil
+	case <-timer.C:
+		return fmt.Errorf("timed out waiting for 0x10 write response on 0x%04X", startReg)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // pollLoop performs periodic polling every PollInterval with tolerance for transient errors.
 func (c *Client) pollLoop(ctx context.Context, deviceName, mac string, rssi int) error {
 	ticker := time.NewTicker(c.config.PollInterval)

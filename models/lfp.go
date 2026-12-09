@@ -83,8 +83,8 @@ func DefaultBankCapacityWh() float64 {
 }
 
 // IsLFP reports whether the telemetry record represents a Lithium (LiFePO4)
-// battery bank, including Renogy Rover USER ("Custom", code 5) profiles
-// configured for LiFePO4 without lead-acid equalisation.
+// battery bank, including Renogy Rover USER (code 0 / "User (Custom)" or code 5
+// / "Custom") profiles configured for LiFePO4 without lead-acid equalisation.
 func (t *Telemetry) IsLFP() bool {
 	if t == nil {
 		return false
@@ -93,7 +93,9 @@ func (t *Telemetry) IsLFP() bool {
 	if strings.Contains(bt, "lithium") || strings.Contains(bt, "lfp") {
 		return true
 	}
-	if bt == "custom" || bt == "user" || (t.ControllerProfile != nil && t.ControllerProfile.BatteryTypeCode == 5) {
+	isUserProfile := strings.Contains(bt, "user") || strings.Contains(bt, "custom") ||
+		(t.ControllerProfile != nil && (t.ControllerProfile.BatteryTypeCode == 0 || t.ControllerProfile.BatteryTypeCode == 5))
+	if isUserProfile {
 		if t.ControllerProfile == nil {
 			return true
 		}

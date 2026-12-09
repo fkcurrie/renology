@@ -17,8 +17,11 @@ var ChargingStatusText = map[byte]string{
 	8: "Alternator Direct",
 }
 
-// BatteryTypeText maps battery type code to human readable text.
+// BatteryTypeText maps battery type code (0xE004) to human readable text.
+// On SRNE/Renogy Rover controllers, 0 is Self-customized (USER), 1–3 are
+// lead-acid presets, 4 is Lithium (LI), and 5 is Custom on newer firmwares.
 var BatteryTypeText = map[uint16]string{
+	0: "User (Custom)",
 	1: "Open (Flooded)",
 	2: "Sealed (AGM)",
 	3: "Gel",
@@ -48,6 +51,8 @@ type ControllerChargeProfile struct {
 	BoostDurationMin     int      `json:"boost_duration_min,omitempty"`      // 0xE012
 	EqualizeIntervalDays int      `json:"equalize_interval_days,omitempty"`  // 0xE013
 	TempCompCoeff        *int     `json:"temp_comp_coeff,omitempty"`         // 0xE014 (0=off, 1..5 = -1..-5 mV/°C/2V)
+	RawE00F              uint16   `json:"-"`                                 // 0xE00F EOC/EOD SOC (preserved on 0x10 writes)
+	RawE010              uint16   `json:"-"`                                 // 0xE010 Over-discharge delay (preserved on 0x10 writes)
 	ExtendedProfileRead  bool     `json:"extended_profile_read,omitempty"`   // True when 0xE002–0xE014 read succeeded
 	HealthStatus         string   `json:"health_status,omitempty"`           // "optimal", "suboptimal", or "critical"
 	HealthWarnings       []string `json:"health_warnings,omitempty"`         // Human-readable LFP profile warnings

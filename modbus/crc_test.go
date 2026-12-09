@@ -42,6 +42,19 @@ func TestBuildWriteSingleRequest(t *testing.T) {
 	}
 }
 
+func TestBuildWriteMultipleRequest(t *testing.T) {
+	req := BuildWriteMultipleRequest(0xFF, 0xE005, []uint16{148, 146, 142})
+	if len(req) != 7+6+2 {
+		t.Fatalf("expected 15-byte 0x10 frame, got %d", len(req))
+	}
+	if req[0] != 0xFF || req[1] != 0x10 || req[2] != 0xE0 || req[3] != 0x05 || req[5] != 3 || req[6] != 6 {
+		t.Fatalf("unexpected 0x10 header: %X", req[:7])
+	}
+	if !ValidateCRC(req) {
+		t.Fatalf("ValidateCRC failed on BuildWriteMultipleRequest frame")
+	}
+}
+
 func TestValidateCRCEdgeCases(t *testing.T) {
 	// 1. Empty and short frames
 	if ValidateCRC(nil) {

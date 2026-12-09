@@ -675,6 +675,10 @@ func (s *staticProfileTransport) WriteSingleRegister(_ context.Context, _, _ uin
 	return fmt.Errorf("writes disabled in -from-latest dry-run mode")
 }
 
+func (s *staticProfileTransport) WriteMultipleRegisters(_ context.Context, _ uint16, _ []uint16) error {
+	return fmt.Errorf("writes disabled in -from-latest dry-run mode")
+}
+
 func runApplyRoverProfile(mac string, deviceID byte, presetName string, dryRun bool, fromLatest bool, outDir string, verbose bool) error {
 	target, err := renogy.ProfilePresetByName(presetName)
 	if err != nil {

@@ -86,8 +86,8 @@ func (f *fakeRoverTransport) WriteSingleRegister(_ context.Context, reg, val uin
 	prev := f.regs[reg]
 	f.regs[reg] = val
 
-	// Simulate firmware that loads lead-acid defaults (including TempComp=-3, Eq=120m/28d) when entering USER!
-	if reg == 0xE004 && val == 5 && f.resetOnUserEnter {
+	// Simulate firmware that loads lead-acid defaults (including TempComp=-3, Eq=120m/28d) when entering USER (0)!
+	if reg == 0xE004 && (val == 0 || val == 5) && f.resetOnUserEnter {
 		f.regs[0xE005] = 160
 		f.regs[0xE006] = 150
 		f.regs[0xE007] = 146
@@ -113,6 +113,21 @@ func (f *fakeRoverTransport) WriteSingleRegister(_ context.Context, reg, val uin
 		}
 	}
 	return nil
+}
+
+func (f *fakeRoverTransport) WriteMultipleRegisters(_ context.Context, startReg uint16, values []uint16) error {
+	for i, val := range values {
+		reg := startReg + uint16(i)
+		f.writeLog = append(f.writeLog, reg)
+		if f.failWriteReg == reg {
+			return fmt.Errorf("modbus exception 0x03 on 0x10 at 0x%04X", reg)
+		}
+		if f.ignoreWriteReg == reg {
+			continue
+		}
+		f.regs[reg] = val
+	}
+	return f.checkMonotonic()
 }
 
 func TestApplyRoverProfileDryRunMakesZeroWrites(t *testing.T) {
