@@ -481,6 +481,7 @@ func (s *Server) handleDailySummaryNow(w http.ResponseWriter, r *http.Request) {
 var allowedRenologyPushHosts = []string{
 	"fcm.googleapis.com",
 	"android.googleapis.com",
+	"jmt17.google.com",
 	".push.services.mozilla.com",
 	".push.apple.com",
 	".notify.windows.com",

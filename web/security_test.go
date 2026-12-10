@@ -80,4 +80,7 @@ func TestRenologySecurityHardening(t *testing.T) {
 	if !isValidPushEndpoint("https://fcm.googleapis.com/fcm/send/abc123") {
 		t.Fatal("expected valid FCM push endpoint to be accepted")
 	}
+	if !isValidPushEndpoint("https://jmt17.google.com/fcm/send/abc123") {
+		t.Fatal("expected valid Chrome jmt17.google.com push endpoint to be accepted")
+	}
 }
