@@ -1,6 +1,7 @@
 package web
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/hmac"
 	"crypto/rand"
@@ -10,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -522,11 +524,39 @@ func (s *Server) handlePushTelemetry(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Bound request body to 512KB to protect against memory exhaustion DoS
-	r.Body = http.MaxBytesReader(w, r.Body, 512*1024)
+	// Bound request body to 4MiB (accommodates 5m + 365d multi-sensor history
+	// snapshots while still protecting against memory exhaustion DoS).
+	const maxTelemetryPushBytes = 4 * 1024 * 1024
+	r.Body = http.MaxBytesReader(w, r.Body, maxTelemetryPushBytes)
+
+	var bodyReader io.Reader = r.Body
+	if strings.EqualFold(strings.TrimSpace(r.Header.Get("Content-Encoding")), "gzip") {
+		gz, err := gzip.NewReader(r.Body)
+		if err != nil {
+			http.Error(w, fmt.Sprintf(`{"error":"invalid gzip: %s"}`, err), http.StatusBadRequest)
+			return
+		}
+		defer gz.Close()
+		bodyReader = io.LimitReader(gz, maxTelemetryPushBytes+1)
+	}
+
+	rawBody, err := io.ReadAll(bodyReader)
+	if err != nil {
+		var maxErr *http.MaxBytesError
+		if errors.As(err, &maxErr) {
+			http.Error(w, `{"error":"payload too large"}`, http.StatusRequestEntityTooLarge)
+			return
+		}
+		http.Error(w, fmt.Sprintf(`{"error":"read body failed: %s"}`, err), http.StatusBadRequest)
+		return
+	}
+	if len(rawBody) > maxTelemetryPushBytes {
+		http.Error(w, `{"error":"decoded payload too large"}`, http.StatusRequestEntityTooLarge)
+		return
+	}
 
 	var payload models.CloudSyncPayload
-	if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+	if err := json.Unmarshal(rawBody, &payload); err != nil {
 		http.Error(w, fmt.Sprintf(`{"error":"invalid json: %s"}`, err), http.StatusBadRequest)
 		return
 	}

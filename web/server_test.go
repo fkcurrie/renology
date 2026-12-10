@@ -1,6 +1,8 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"io"
@@ -303,8 +305,51 @@ func TestCloudRelayPush(t *testing.T) {
 		t.Errorf("Expected Content-Security-Policy, got %s", rec.Header().Get("Content-Security-Policy"))
 	}
 
-	// 7. Test oversized payload rejection (>512KB)
-	hugePayload := strings.Repeat("A", 600*1024)
+	// 7. Test ~750KB history push (plain + gzip) succeeds, while >4MiB is rejected
+	var bigPts []models.HistoryPoint24h
+	for i := 0; i < 2500; i++ {
+		bt := 5.0
+		ct := 7.0
+		bigPts = append(bigPts, models.HistoryPoint24h{
+			Timestamp:       time.Now().Add(-time.Duration(i) * time.Minute),
+			TimeLabel:       "12:00",
+			SolarPowerW:     120,
+			BatteryVoltage:  13.2,
+			BatteryTempC:    &bt,
+			ControllerTempC: &ct,
+		})
+	}
+	bigPushBytes, _ := json.Marshal(models.CloudSyncPayload{
+		Telemetry: &models.Telemetry{Timestamp: time.Now(), BatterySOC: 80, BatteryVoltage: 13.2},
+		History:   &models.HistoryResponse{Points24h5m: bigPts},
+		Timestamp: time.Now(),
+	})
+	if len(bigPushBytes) <= 512*1024 {
+		t.Fatalf("expected test history payload >512KB, got %d bytes", len(bigPushBytes))
+	}
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/telemetry/push", bytes.NewReader(bigPushBytes))
+	req.Header.Set("X-Renology-Token", "secret123")
+	server.httpServer.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK for 750KB history push, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var gzBuf bytes.Buffer
+	gzw := gzip.NewWriter(&gzBuf)
+	_, _ = gzw.Write(bigPushBytes)
+	_ = gzw.Close()
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest("POST", "/api/telemetry/push", bytes.NewReader(gzBuf.Bytes()))
+	req.Header.Set("X-Renology-Token", "secret123")
+	req.Header.Set("Content-Encoding", "gzip")
+	server.httpServer.Handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK for gzipped history push, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 8. Test oversized payload rejection (>4MiB)
+	hugePayload := strings.Repeat("A", 4*1024*1024+1024)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("POST", "/api/telemetry/push", strings.NewReader(hugePayload))
 	req.Header.Set("X-Renology-Token", "secret123")

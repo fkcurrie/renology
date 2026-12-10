@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/csv"
 	"encoding/json"
@@ -573,11 +574,25 @@ func startCloudPusher(ctx context.Context, cloudURL, token string, transport htt
 				continue
 			}
 
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, pushURL, bytes.NewReader(bodyBytes))
+			sendBytes := bodyBytes
+			isGzip := false
+			if len(bodyBytes) > 4096 {
+				var gzBuf bytes.Buffer
+				gzw := gzip.NewWriter(&gzBuf)
+				if _, wErr := gzw.Write(bodyBytes); wErr == nil && gzw.Close() == nil {
+					sendBytes = gzBuf.Bytes()
+					isGzip = true
+				}
+			}
+
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, pushURL, bytes.NewReader(sendBytes))
 			if err != nil {
 				continue
 			}
 			req.Header.Set("Content-Type", "application/json")
+			if isGzip {
+				req.Header.Set("Content-Encoding", "gzip")
+			}
 			if token != "" {
 				req.Header.Set("X-Renology-Token", token)
 			}
@@ -590,8 +605,8 @@ func startCloudPusher(ctx context.Context, cloudURL, token string, transport htt
 				continue
 			}
 			resp.Body.Close()
-			if resp.StatusCode != http.StatusOK && verbose {
-				log.Printf("[Cloud Pusher] Remote returned status %d", resp.StatusCode)
+			if resp.StatusCode != http.StatusOK {
+				log.Printf("[Cloud Pusher] Remote returned status %d (raw=%dB wire=%dB history=%v)", resp.StatusCode, len(bodyBytes), len(sendBytes), hist != nil)
 			}
 		}
 	}
