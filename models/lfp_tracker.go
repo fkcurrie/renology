@@ -331,20 +331,36 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 	} else {
 		// Refresh cutoff reason and track diode floor when transitioning between daytime
 		// open-circuit Boost/Floating (14.2–14.4V or 13.4V USER Float) and nighttime
-		// body-diode drop (12.2–12.3V).
+		// body-diode drop (12.2–12.3V). Distinguish prolonged cutoffs (>24h) while the
+		// external Rover RTS probe reads >= 4°C (insulated-cooler core hysteresis or
+		// latched BMS Charge-FET) from fresh cold-weather trips.
+		prolongedWarmRTS := !tr.bmsCutoffSince.IsZero() &&
+			ts.Sub(tr.bmsCutoffSince) >= 24*time.Hour &&
+			hasTempContext(t) && t.BatteryTemperatureC >= 4
 		if isOpenCircuitBoost {
-			tr.bmsCutoffReason = fmt.Sprintf("BMS charge cutoff active (open-circuit %.1fV Boost at 0W)", t.BatteryVoltage)
+			if prolongedWarmRTS {
+				tr.bmsCutoffReason = fmt.Sprintf("BMS Charge Cutoff (Cold Core Hysteresis / Possible Latch — open-circuit %.1fV Boost at 0W; ext RTS %d°C)", t.BatteryVoltage, t.BatteryTemperatureC)
+			} else {
+				tr.bmsCutoffReason = fmt.Sprintf("BMS charge cutoff active (open-circuit %.1fV Boost at 0W)", t.BatteryVoltage)
+			}
 		} else if isOpenCircuitFloatSample(t) {
-			tr.bmsCutoffReason = fmt.Sprintf("BMS charge cutoff active (open-circuit %.1fV Floating at 0W)", t.BatteryVoltage)
+			if prolongedWarmRTS {
+				tr.bmsCutoffReason = fmt.Sprintf("BMS Charge Cutoff (Cold Core Hysteresis / Possible Latch — open-circuit %.1fV Floating at 0W; ext RTS %d°C)", t.BatteryVoltage, t.BatteryTemperatureC)
+			} else {
+				tr.bmsCutoffReason = fmt.Sprintf("BMS charge cutoff active (open-circuit %.1fV Floating at 0W)", t.BatteryVoltage)
+			}
 		} else if isResting && t.BatteryVoltage <= 12.8 {
 			if tr.bmsCutoffDiodeV == 0 {
 				tr.bmsCutoffDiodeV = t.BatteryVoltage
 			}
-			if tr.hasAnchor {
-				tr.bmsCutoffReason = fmt.Sprintf("Cold BMS charge cutoff (−%.1fV body-diode drop at %.1fV; pre-cutoff rest %.1fV)",
+			if prolongedWarmRTS {
+				tr.bmsCutoffReason = fmt.Sprintf("BMS Charge Cutoff (Cold Core Hysteresis / Possible Latch — −%.1fV body-diode drop at %.1fV; ext RTS %d°C)",
+					math.Max(0.4, tr.anchorV-t.BatteryVoltage), t.BatteryVoltage, t.BatteryTemperatureC)
+			} else if tr.hasAnchor {
+				tr.bmsCutoffReason = fmt.Sprintf("BMS charge cutoff (−%.1fV body-diode drop at %.1fV; pre-cutoff rest %.1fV)",
 					math.Max(0.4, tr.anchorV-t.BatteryVoltage), t.BatteryVoltage, tr.anchorV)
 			} else {
-				tr.bmsCutoffReason = fmt.Sprintf("Cold BMS charge cutoff (body-diode drop at %.1fV)", t.BatteryVoltage)
+				tr.bmsCutoffReason = fmt.Sprintf("BMS charge cutoff (body-diode drop at %.1fV)", t.BatteryVoltage)
 			}
 		}
 	}

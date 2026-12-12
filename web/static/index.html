@@ -348,8 +348,8 @@
 
           <div class="sys-stat-box">
             <div class="stat-icon">🔋</div>
-            <div class="stat-content">
-              <span class="stat-title">BATTERY TEMP</span>
+            <div class="stat-content" title="External Rover Remote Temperature Sensor (RTS) — measures ambient near the probe, NOT internal 170Ah BMS cell core temperature">
+              <span class="stat-title">ROVER RTS (EXTERNAL)</span>
               <span class="stat-number" id="battTempVal">24°C</span>
             </div>
           </div>
@@ -442,7 +442,7 @@
         </div>
         <div class="chart-legend" id="tempChartLegend" style="display: none;">
           <span class="legend-item"><span class="legend-dot" style="background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.55);"></span> Controller (°C)</span>
-          <span class="legend-item"><span class="legend-dot" style="background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.55);"></span> Battery RTS (°C)</span>
+          <span class="legend-item" title="External Rover RTS probe (not internal 170Ah BMS cell temperature)"><span class="legend-dot" style="background: #38bdf8; box-shadow: 0 0 6px rgba(56, 189, 248, 0.55);"></span> Rover RTS (External °C)</span>
           <span class="legend-item" id="legTempIndoor" style="display: none;"><span class="legend-dot" style="background: #a78bfa;"></span> Cabin Indoor (°C)</span>
           <span class="legend-item" id="legTempOutdoor" style="display: none;"><span class="legend-dot" style="background: #94a3b8;"></span> Outdoor (°C)</span>
           <span class="legend-item"><span class="legend-dot" style="background: #ef4444;"></span> 0°C Freeze Cutoff</span>
@@ -795,9 +795,9 @@
     </div>
   </div>
 
-  <script src="powerflow.js?v=1.2.1"></script>
+  <script src="powerflow.js?v=1.2.2"></script>
   <script src="advisor.js?v=1.0.0"></script>
-  <script src="app.js?v=2.9.2"></script>
+  <script src="app.js?v=2.9.3"></script>
   <script src="camera.js?v=3.1.0"></script>
   <script src="notifications.js?v=1.4.0"></script>
 </body>

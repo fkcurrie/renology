@@ -1,6 +1,7 @@
 package models
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -372,5 +373,40 @@ func TestLFPTrackerTracksGenuineHeavyDischargeWithoutFalseCutoff(t *testing.T) {
 		if i == len(volts)-1 && (s.BatteryLFPSOC == nil || *s.BatteryLFPSOC != 0) {
 			t.Fatalf("expected 0%% SOC at 11.4V, got %v", s.BatteryLFPSOC)
 		}
+	}
+}
+
+func TestLFPTrackerProlongedWarmRTSCutoffReason(t *testing.T) {
+	tr := NewLFPTracker(NominalBankWh)
+	base := time.Date(2026, 12, 6, 5, 50, 0, 0, time.UTC)
+
+	// Establish resting anchor at 12.9V then trigger body-diode drop at 12.3V.
+	tr.Observe(&Telemetry{
+		Timestamp: base, MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)",
+		BatteryVoltage: 12.9, BatteryTemperatureC: 4, ChargingStatus: "Deactivated",
+	})
+	tr.Observe(&Telemetry{
+		Timestamp: base.Add(15 * time.Second), MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)",
+		BatteryVoltage: 12.3, BatteryTemperatureC: 4, ChargingStatus: "Deactivated",
+	})
+
+	// 48h later while external RTS reads 5°C: nighttime diode drop and daytime Boost
+	// must clarify Cold Core Hysteresis / Possible Latch instead of claiming fresh cold.
+	night := &Telemetry{
+		Timestamp: base.Add(48 * time.Hour), MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)",
+		BatteryVoltage: 12.2, BatteryTemperatureC: 5, ChargingStatus: "Deactivated",
+	}
+	tr.Observe(night)
+	if !night.BMSChargeCutoff || !strings.Contains(night.BMSCutoffReason, "Cold Core Hysteresis / Possible Latch") {
+		t.Fatalf("expected prolonged warm-RTS night cutoff reason, got %q", night.BMSCutoffReason)
+	}
+
+	dayBoost := &Telemetry{
+		Timestamp: base.Add(56 * time.Hour), MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)",
+		BatteryVoltage: 14.1, PVVoltage: 42.0, PVPower: 0, BatteryTemperatureC: 6, ChargingStatus: "Boost",
+	}
+	tr.Observe(dayBoost)
+	if !dayBoost.BMSChargeCutoff || !strings.Contains(dayBoost.BMSCutoffReason, "Cold Core Hysteresis / Possible Latch") {
+		t.Fatalf("expected prolonged warm-RTS daytime Boost reason, got %q", dayBoost.BMSCutoffReason)
 	}
 }

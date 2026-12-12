@@ -2691,7 +2691,7 @@
 
     const fmtC = v => (v == null ? '—' : `${Number(v).toFixed(1)} °C`);
     const deltaHtml = (p.controller_temp_c != null && p.battery_temp_c != null)
-      ? `<div style="color: #cbd5e1; font-size: 10px;">ΔT (Ctrl − Batt): <strong>${(Number(p.controller_temp_c) - Number(p.battery_temp_c) >= 0 ? '+' : '')}${(Number(p.controller_temp_c) - Number(p.battery_temp_c)).toFixed(1)} °C</strong></div>`
+      ? `<div style="color: #cbd5e1; font-size: 10px;">ΔT (Ctrl − Ext RTS): <strong>${(Number(p.controller_temp_c) - Number(p.battery_temp_c) >= 0 ? '+' : '')}${(Number(p.controller_temp_c) - Number(p.battery_temp_c)).toFixed(1)} °C</strong></div>`
       : '';
     const indoorHtml = p.indoor_temp_c != null
       ? `<div style="color: #a78bfa; font-weight: 600;">🏠 Cabin Indoor: <strong>${fmtC(p.indoor_temp_c)}</strong></div>`
@@ -2703,13 +2703,13 @@
       ? `<div style="color: #cbd5e1; font-size: 10px; margin-top: 2px;">🔋 Terminal: <strong>${Number(p.battery_voltage_v).toFixed(2)} V</strong> (~${p.battery_soc || 0}%)</div>`
       : '';
     const bmsHtml = p.bms_charge_cutoff
-      ? '<div style="margin-top: 4px; padding: 2px 6px; background: rgba(56, 189, 248, 0.22); border: 1px solid rgba(56, 189, 248, 0.7); border-radius: 4px; font-size: 10px; color: #bae6fd;">❄️ BMS Charge Cutoff Active</div>'
+      ? '<div style="margin-top: 4px; padding: 2px 6px; background: rgba(56, 189, 248, 0.22); border: 1px solid rgba(56, 189, 248, 0.7); border-radius: 4px; font-size: 10px; color: #bae6fd;">❄️ BMS Charge Cutoff Active (ext RTS ≠ cell core)</div>'
       : '';
 
     tooltip24h.innerHTML = `
       <div style="font-weight: 700; color: #f8fafc; margin-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.1); padding-bottom: 2px;">🕒 ${timeStr}</div>
       <div style="color: #f59e0b; font-weight: 600;">⚡ Controller: <strong>${fmtC(p.controller_temp_c)}</strong></div>
-      <div style="color: #38bdf8; font-weight: 600;">🔋 Battery RTS: <strong>${fmtC(p.battery_temp_c)}</strong></div>
+      <div style="color: #38bdf8; font-weight: 600;">🔋 Rover RTS (External): <strong>${fmtC(p.battery_temp_c)}</strong></div>
       ${deltaHtml}
       ${indoorHtml}
       ${outdoorHtml}
@@ -3544,12 +3544,25 @@
       if (elStoryDesc) elStoryDesc.textContent = 'Hardware fault detected on the solar charge controller. Check connection wiring.';
     } else if (bmsCutoff) {
       elHumanStoryBanner.className = 'human-story-banner';
-      if (elStoryIcon) elStoryIcon.textContent = '❄️';
-      const voltMode = battV >= 14.0 ? `${battV.toFixed(1)}V OPEN-CIRCUIT BOOST` : `${battV.toFixed(1)}V BODY-DIODE DROP`;
-      if (elStoryHeadline) elStoryHeadline.textContent = `BMS COLD CHARGE CUTOFF • ~${battSoc}% HELD (${voltMode})`;
+      const bTempNow = t.battery_temp_c !== undefined ? Number(t.battery_temp_c) : null;
+      const sinceMs = t.bms_cutoff_since ? Date.parse(t.bms_cutoff_since) : NaN;
+      const cutoffHours = Number.isFinite(sinceMs) ? Math.max(0, (Date.now() - sinceMs) / 3600000) : 0;
+      const prolongedWarmRTS = cutoffHours >= 24 && bTempNow !== null && bTempNow >= 4;
+      const voltMode = battV >= 13.9 ? `${battV.toFixed(1)}V OPEN-CIRCUIT BOOST` : `${battV.toFixed(1)}V BODY-DIODE DROP`;
+      if (elStoryIcon) elStoryIcon.textContent = prolongedWarmRTS ? '⚠️' : '❄️';
+      if (elStoryHeadline) {
+        elStoryHeadline.textContent = prolongedWarmRTS
+          ? `BMS CHARGE CUTOFF (COLD CORE / POSSIBLE LATCH) • ~${battSoc}% HELD (${voltMode})`
+          : `BMS CHARGE CUTOFF • ~${battSoc}% HELD (${voltMode})`;
+      }
       if (elStoryDesc) {
-        const reason = t.bms_cutoff_reason || 'Internal LiFePO4 BMS opened its Charge MOSFET in cold temperatures';
-        elStoryDesc.textContent = `${reason}. Charging resumes automatically once cells warm above freezing${envSnippet}.`;
+        const reason = t.bms_cutoff_reason || 'Internal LiFePO4 BMS opened its Charge MOSFET';
+        if (prolongedWarmRTS) {
+          elStoryDesc.textContent = `${reason}. Rover RTS (external, not internal cell temp) reads ${bTempNow}°C — the 21 kg pack inside the insulated cooler may still be below its +5°C BMS release point, or may need a physical reset once warm${envSnippet}.`;
+        } else {
+          const probeNote = bTempNow !== null ? ` External Rover RTS reads ${bTempNow}°C (not internal cell temp).` : '';
+          elStoryDesc.textContent = `${reason}.${probeNote} Charging resumes automatically once internal cells warm above the BMS release threshold${envSnippet}.`;
+        }
       }
     } else if (battV > 5 && battV <= 12.5) {
       // Critical LiFePO4 voltage reserve warning (overrides Rover's inflated lead-acid %)
@@ -3736,20 +3749,30 @@
 
       // Battery Health & Cold-Weather Freeze Protection
       const bTemp = t.battery_temp_c !== undefined ? t.battery_temp_c : 20;
+      const sinceMsFreeze = t.bms_cutoff_since ? Date.parse(t.bms_cutoff_since) : NaN;
+      const cutoffHrsFreeze = Number.isFinite(sinceMsFreeze) ? Math.max(0, (Date.now() - sinceMsFreeze) / 3600000) : 0;
+      const prolongedWarmFreeze = bmsCutoff && cutoffHrsFreeze >= 24 && bTemp >= 4;
       if (elBattFreezeStatus) {
-        if (bmsCutoff) {
+        if (prolongedWarmFreeze) {
           elBattFreezeStatus.textContent = cutoffDurTxt
-            ? `❄️ BMS Cutoff · ${cutoffDurTxt} (${bTemp}°C probe)`
-            : `❄️ BMS Charge Cutoff (${bTemp}°C probe)`;
+            ? `⚠️ BMS Cutoff · ${cutoffDurTxt} (Ext RTS ${bTemp}°C · Cold Core/Latch)`
+            : `⚠️ BMS Cutoff (Ext RTS ${bTemp}°C · Check When Warm)`;
+          elBattFreezeStatus.title = 'BMS Charge-FET remains open >24h while external Rover RTS reads ≥4°C. External RTS is not internal 170Ah cell core temp (cooler inertia/hysteresis or latched BMS).';
+          elBattFreezeStatus.className = 'freeze-warn-tag';
+        } else if (bmsCutoff) {
+          elBattFreezeStatus.textContent = cutoffDurTxt
+            ? `❄️ BMS Cutoff · ${cutoffDurTxt} (Ext RTS ${bTemp}°C)`
+            : `❄️ BMS Charge Cutoff (Ext RTS ${bTemp}°C)`;
+          elBattFreezeStatus.title = 'Internal LiFePO4 BMS Charge-FET open. Rover RTS is an external probe, not internal cell temperature.';
           elBattFreezeStatus.className = 'freeze-warn-tag';
         } else if (bTemp <= 0) {
-          elBattFreezeStatus.textContent = '❄️ FREEZE LOCKOUT (≤0°C)';
+          elBattFreezeStatus.textContent = '❄️ FREEZE LOCKOUT (≤0°C RTS)';
           elBattFreezeStatus.className = 'freeze-warn-tag';
         } else if (bTemp <= 4) {
-          elBattFreezeStatus.textContent = `⚠️ Cold Caution (${bTemp}°C)`;
+          elBattFreezeStatus.textContent = `⚠️ Cold Caution (${bTemp}°C Ext RTS)`;
           elBattFreezeStatus.className = 'freeze-warn-tag';
         } else {
-          elBattFreezeStatus.textContent = `🛡️ Freeze Safe (>0°C)`;
+          elBattFreezeStatus.textContent = `🛡️ Freeze Safe (>0°C Ext RTS)`;
           elBattFreezeStatus.className = 'safe-freeze-tag';
         }
       }
@@ -3865,7 +3888,10 @@
 
       // Update System Hardware
       if (elCtrlTemp) elCtrlTemp.textContent = `${t.controller_temp_c || 0}°C`;
-      if (elBattTemp) elBattTemp.textContent = `${t.battery_temp_c || 0}°C`;
+      if (elBattTemp) {
+        elBattTemp.textContent = `${t.battery_temp_c || 0}°C`;
+        elBattTemp.title = `External Rover RTS probe (${t.battery_temp_c || 0}°C) — measures ambient near probe, NOT internal 170Ah BMS cell core temperature.`;
+      }
 
       if (elFaultCode) {
         if (t.fault_code === 0) {

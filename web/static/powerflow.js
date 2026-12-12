@@ -109,9 +109,14 @@
       solarTone = 'warning';
       mpptTone = 'fault';
     } else if (bmsCutoff) {
+      const sinceMs = t.bms_cutoff_since ? Date.parse(t.bms_cutoff_since) : NaN;
+      const cutoffHours = Number.isFinite(sinceMs) ? Math.max(0, (Date.now() - sinceMs) / 3600000) : 0;
+      const prolongedWarmRTS = cutoffHours >= 24 && hasTemp && battTemp >= 4;
       mode = 'bms_cutoff';
-      severity = 'freeze';
-      verdict = `❄️ BMS CHARGE CUTOFF — CHARGING BLOCKED (~${lfpSoc}% HELD)`;
+      severity = prolongedWarmRTS ? 'warning' : 'freeze';
+      verdict = prolongedWarmRTS
+        ? `⚠️ BMS CHARGE CUTOFF (COLD CORE / POSSIBLE LATCH) — ~${lfpSoc}% HELD`
+        : `❄️ BMS CHARGE CUTOFF — CHARGING BLOCKED (~${lfpSoc}% HELD)`;
       pvConduit = pvV >= 15
         ? { state: 'curtailed', tone: 'freeze', durSec: 0, label: `${pvV.toFixed(1)}V · Blocked` }
         : { state: 'idle', tone: 'night', durSec: 0, label: 'Asleep · 0W' };
@@ -302,7 +307,7 @@
               : `Renogy Rover (${chargeStatus}) is currently resting with 0A flowing into the battery${hasTemp ? ` (controller ${ctrlTemp}°C)` : ''}.${profileSummary}`,
 
       battery: bmsCutoff
-        ? `${bmsReason || 'Internal LiFePO4 BMS Charge-FET Cutoff active'}. Holding estimated reserve at ~${lfpSoc}% (~${Math.round((lfpSoc / 100) * bankWh).toLocaleString()} Wh of ${bankAh}Ah${anchorV > 5 ? ` from ${anchorV.toFixed(1)}V pre-cutoff rest` : ''}); live terminal reads ${battV.toFixed(2)}V (Rover raw ${roverSoc}%).`
+        ? `${bmsReason || 'Internal LiFePO4 BMS Charge-FET Cutoff active'}. Holding estimated reserve at ~${lfpSoc}% (~${Math.round((lfpSoc / 100) * bankWh).toLocaleString()} Wh of ${bankAh}Ah${anchorV > 5 ? ` from ${anchorV.toFixed(1)}V pre-cutoff rest` : ''}); live terminal reads ${battV.toFixed(2)}V (Rover raw ${roverSoc}%). Note: Rover RTS (${hasTemp ? `${battTemp}°C` : '—'}) is an external probe, not internal cell core temperature.`
         : isFreezeLockout
           ? `${bankAh}Ah LiFePO4 bank is at ~${lfpSoc}% (${battV.toFixed(2)}V) and ${battTemp}°C — freeze guard active.`
           : isLowLfpReserve
