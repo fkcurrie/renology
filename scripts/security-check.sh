@@ -17,7 +17,13 @@ done
 cd "${ROOT_DIR}"
 
 echo "==> [1/3] Running govulncheck (reachable Go stdlib & module CVEs)..."
-go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+if command -v govulncheck >/dev/null 2>&1; then
+  govulncheck ./...
+elif [[ -x "$(go env GOPATH)/bin/govulncheck" ]]; then
+  "$(go env GOPATH)/bin/govulncheck" ./...
+else
+  go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+fi
 
 echo "==> [2/3] Running Trivy filesystem scan (Go modules, secrets, Dockerfile misconfigs)..."
 trivy fs --scanners vuln,secret,misconfig --severity CRITICAL,HIGH --exit-code 1 --no-progress .
