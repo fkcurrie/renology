@@ -410,3 +410,39 @@ func TestLFPTrackerProlongedWarmRTSCutoffReason(t *testing.T) {
 		t.Fatalf("expected prolonged warm-RTS daytime Boost reason, got %q", dayBoost.BMSCutoffReason)
 	}
 }
+
+func TestLFPTrackerMiddayCloudDipDoesNotResetBMSCutoffSince(t *testing.T) {
+	tr := NewLFPTracker(NominalBankWh)
+	base := time.Date(2026, 12, 6, 5, 50, 0, 0, time.UTC)
+
+	// Enter BMS cutoff on Dec 6 via resting body-diode drop.
+	tr.Observe(&Telemetry{
+		Timestamp: base, MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)",
+		BatteryVoltage: 12.9, BatteryTemperatureC: 4, ChargingStatus: "Deactivated",
+	})
+	onset := base.Add(15 * time.Second)
+	tr.Observe(&Telemetry{
+		Timestamp: onset, MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)",
+		BatteryVoltage: 12.3, BatteryTemperatureC: 4, ChargingStatus: "Deactivated",
+	})
+	expectedSince := onset.UTC().Format(time.RFC3339)
+
+	// Reproduce Dec 13 13:21-13:23 cloud dip: 14.1V Boost -> 12.2V MPPT (PV 12.4V)
+	// -> 13.0V Deactivated (PV 35.9V) -> 14.1V Boost (PV 42.3V), all at 0W / 0A.
+	midday := time.Date(2026, 12, 13, 18, 21, 54, 0, time.UTC)
+	seq := []Telemetry{
+		{Timestamp: midday, MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)", BatteryVoltage: 14.1, PVVoltage: 41.2, PVPower: 0, BatteryTemperatureC: 5, ChargingStatus: "Boost"},
+		{Timestamp: midday.Add(15 * time.Second), MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)", BatteryVoltage: 12.2, PVVoltage: 12.4, PVPower: 0, BatteryTemperatureC: 5, ChargingStatus: "MPPT"},
+		{Timestamp: midday.Add(30 * time.Second), MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)", BatteryVoltage: 13.0, PVVoltage: 35.9, PVPower: 0, BatteryTemperatureC: 5, ChargingStatus: "Deactivated"},
+		{Timestamp: midday.Add(45 * time.Second), MACAddress: "60:98:66:F9:84:D6", BatteryType: "User (Custom)", BatteryVoltage: 14.1, PVVoltage: 42.3, PVPower: 0, BatteryTemperatureC: 5, ChargingStatus: "Boost"},
+	}
+	for i := range seq {
+		tr.Observe(&seq[i])
+		if !seq[i].BMSChargeCutoff {
+			t.Fatalf("sample %d unexpectedly cleared BMS cutoff during midday cloud dip", i)
+		}
+		if seq[i].BMSCutoffSince != expectedSince {
+			t.Fatalf("sample %d reset BMSCutoffSince: got %q, want %q", i, seq[i].BMSCutoffSince, expectedSince)
+		}
+	}
+}

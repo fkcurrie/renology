@@ -742,9 +742,6 @@ INSERT OR IGNORE INTO telemetry (
 
 // GetDBStats returns telemetry record count and file size of the SQLite database.
 func (s *Storage) GetDBStats() (int64, int64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	var count int64
 	if s.db != nil {
 		if err := s.db.QueryRow("SELECT COUNT(*) FROM telemetry").Scan(&count); err != nil {

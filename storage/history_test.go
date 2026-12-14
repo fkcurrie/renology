@@ -2,6 +2,7 @@ package storage
 
 import (
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -356,5 +357,108 @@ func TestHistoryPopulates5mAnd7dTemperatures(t *testing.T) {
 	}
 	if found7d < 1 {
 		t.Fatalf("expected populated temperature buckets in Points7d, got %d", found7d)
+	}
+}
+
+func TestGetHistoryConcurrentNonBlockingAndIncrementalCache(t *testing.T) {
+	dir := t.TempDir()
+	s, err := NewStorage(dir)
+	if err != nil {
+		t.Fatalf("NewStorage failed: %v", err)
+	}
+	defer s.Close()
+
+	base := time.Date(2026, 12, 14, 10, 0, 0, 0, time.Local)
+	if err := s.Save(&models.Telemetry{
+		Timestamp:              base,
+		DeviceName:             "BT-TH-66F984D6",
+		BatteryType:            "User (Custom)",
+		BatteryVoltage:         13.2,
+		PVVoltage:              32.0,
+		PVPower:                120,
+		ChargingStatus:         "MPPT",
+		PowerGenerationTodayWh: 200,
+	}); err != nil {
+		t.Fatalf("initial Save failed: %v", err)
+	}
+
+	// 1. Verify GetLatest, Save, SetOnSave, GetDBStats, and GetHistory run concurrently without deadlock or data race.
+	var wg sync.WaitGroup
+	wg.Add(4)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 5; i++ {
+			_, _ = s.GetHistory(base.Add(time.Duration(i*60) * time.Second))
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 20; i++ {
+			if latest, err := s.GetLatest(); err != nil || latest == nil {
+				t.Errorf("GetLatest failed during concurrent GetHistory: %v", err)
+				return
+			}
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 1; i <= 5; i++ {
+			_ = s.Save(&models.Telemetry{
+				Timestamp:              base.Add(time.Duration(i*15) * time.Second),
+				DeviceName:             "BT-TH-66F984D6",
+				BatteryType:            "User (Custom)",
+				BatteryVoltage:         13.2,
+				PVVoltage:              33.0,
+				PVPower:                125,
+				ChargingStatus:         "MPPT",
+				PowerGenerationTodayWh: 210,
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 10; i++ {
+			_, _, _ = s.GetDBStats()
+		}
+	}()
+	wg.Wait()
+
+	// 2. Verify incremental refresh within 30m long-cache TTL still picks up a new Today peak
+	//    and propagates it into Week/Month/Year peaks as well as Today's daily summary.
+	warmTime := base.Add(10 * time.Minute)
+	if _, err := s.GetHistory(warmTime); err != nil {
+		t.Fatalf("warm GetHistory failed: %v", err)
+	}
+
+	spikeTime := warmTime.Add(2 * time.Minute) // > 45s fast TTL, < 30m long TTL
+	if err := s.Save(&models.Telemetry{
+		Timestamp:              spikeTime,
+		DeviceName:             "BT-TH-66F984D6",
+		BatteryType:            "User (Custom)",
+		BatteryVoltage:         13.4,
+		PVVoltage:              44.8,
+		PVPower:                265,
+		ChargingStatus:         "MPPT",
+		PowerGenerationTodayWh: 480,
+	}); err != nil {
+		t.Fatalf("spike Save failed: %v", err)
+	}
+
+	hist, err := s.GetHistory(spikeTime)
+	if err != nil {
+		t.Fatalf("incremental GetHistory failed: %v", err)
+	}
+	if hist.Peaks == nil {
+		t.Fatalf("expected non-nil Peaks")
+	}
+	if hist.Peaks.Today.SolarPowerW != 265 || hist.Peaks.Today.Voltage != 44.8 {
+		t.Fatalf("expected Today peak 265W/44.8V, got %dW/%.1fV", hist.Peaks.Today.SolarPowerW, hist.Peaks.Today.Voltage)
+	}
+	if hist.Peaks.Year.SolarPowerW != 265 || hist.Peaks.Year.Voltage != 44.8 {
+		t.Fatalf("expected Year peak to align upward to 265W/44.8V, got %dW/%.1fV", hist.Peaks.Year.SolarPowerW, hist.Peaks.Year.Voltage)
+	}
+	todaySummary := hist.Days7d[len(hist.Days7d)-1]
+	if todaySummary.PeakSolarWatts != 265 || todaySummary.EnergyWh != 480 {
+		t.Fatalf("expected Today daily summary 265W/480Wh, got %dW/%dWh", todaySummary.PeakSolarWatts, todaySummary.EnergyWh)
 	}
 }

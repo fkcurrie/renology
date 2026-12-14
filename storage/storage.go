@@ -17,9 +17,11 @@ import (
 // Storage handles local persistence of Renogy telemetry records.
 type Storage struct {
 	mu                    sync.RWMutex
+	historyMu             sync.Mutex // Serializes heavy GetHistory rebuilds without blocking Save/GetLatest
 	outputDir             string
 	dbPath                string
 	db                    *sql.DB
+	closed                bool
 	jsonlPath             string
 	latestPath            string
 	csvPath               string
@@ -30,6 +32,8 @@ type Storage struct {
 	cachedHistory         *models.HistoryResponse
 	cachedHistoryTime     time.Time
 	cachedLongHistoryTime time.Time
+	cachedDailyMap        map[string]models.DailySummaryRecord
+	cachedLongPeaks       *models.PeriodPeaks
 	lfpTracker            *models.LFPTracker
 	lastSavedTrackerState models.LFPTrackerState
 	lastSavedTrackerAt    time.Time
@@ -139,8 +143,15 @@ func trackerStateChanged(a, b models.LFPTrackerState) bool {
 
 // Close gracefully closes the SQLite database connection and checkpoints WAL.
 func (s *Storage) Close() error {
+	// Acquire historyMu before mu so any in-flight GetHistory completes before closing SQLite.
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
 	if s.db != nil {
 		_, _ = s.db.Exec("PRAGMA wal_checkpoint(TRUNCATE);")
 		return s.db.Close()

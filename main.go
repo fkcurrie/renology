@@ -145,15 +145,6 @@ func main() {
 
 	var wg sync.WaitGroup
 
-	// Pre-warm history cache in background so first HTTP request returns instantly
-	if store != nil {
-		go func() {
-			if _, err := store.GetHistory(time.Now()); err == nil {
-				log.Println("[Storage] Historical telemetry cache pre-warmed successfully.")
-			}
-		}()
-	}
-
 	// Build shared Google Cloud IAP self-signed JWT transport if a service account key is configured.
 	var cloudTransport http.RoundTripper
 	if *cloudURL != "" && *saKeyFile != "" {
@@ -204,6 +195,16 @@ func main() {
 		if *kiosk {
 			go launchKioskBrowser("http://localhost" + *httpAddr)
 		}
+	}
+
+	// Pre-warm history cache AFTER the web server has initialised and started binding,
+	// so /api/status is reachable immediately on boot while SQLite aggregates load in background.
+	if store != nil {
+		go func() {
+			if _, err := store.GetHistory(time.Now()); err == nil {
+				log.Println("[Storage] Historical telemetry cache pre-warmed successfully.")
+			}
+		}()
 	}
 
 	// 2. Start Cloud Pusher if configured

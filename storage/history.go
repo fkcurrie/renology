@@ -43,7 +43,7 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 		referenceTime = time.Now()
 	}
 
-	// 0. Fast-path: return cached history under RLock if fresh within 45 seconds
+	// 0. Fast-path: return cached history under RLock if fresh within 45 seconds.
 	s.mu.RLock()
 	if s.cachedHistory != nil && referenceTime.Sub(s.cachedHistoryTime) < 45*time.Second && referenceTime.Sub(s.cachedHistoryTime) >= 0 {
 		cached := s.cachedHistory
@@ -52,13 +52,23 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 	}
 	s.mu.RUnlock()
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	// Serialize expensive SQLite history rebuilds on historyMu rather than s.mu so
+	// GetLatest (/api/status), Save (BLE poller), and SetOnSave never stall during scans.
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
 
-	// Double check under write lock
+	// Double-check cache and snapshot previous long-horizon state under brief RLock.
+	s.mu.RLock()
 	if s.cachedHistory != nil && referenceTime.Sub(s.cachedHistoryTime) < 45*time.Second && referenceTime.Sub(s.cachedHistoryTime) >= 0 {
-		return s.cachedHistory, nil
+		cached := s.cachedHistory
+		s.mu.RUnlock()
+		return cached, nil
 	}
+	prevHistory := s.cachedHistory
+	prevLongTime := s.cachedLongHistoryTime
+	prevDailyMap := s.cachedDailyMap
+	prevLongPeaks := s.cachedLongPeaks
+	s.mu.RUnlock()
 
 	var points24h []models.HistoryPoint24h
 	var points24h5m []models.HistoryPoint24h
@@ -69,6 +79,20 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 	var points365d []models.HistoryPoint24h
 	dailyMap := make(map[string]models.DailySummaryRecord)
 
+	const longHistoryCacheTTL = 30 * time.Minute
+	longCacheValid := prevHistory != nil &&
+		len(prevHistory.Points30d) > 0 &&
+		len(prevDailyMap) > 0 &&
+		prevLongPeaks != nil &&
+		!prevLongTime.IsZero() &&
+		referenceTime.Sub(prevLongTime) >= 0 &&
+		referenceTime.Sub(prevLongTime) < longHistoryCacheTTL &&
+		referenceTime.Format("2006-01-02") == prevLongTime.Format("2006-01-02")
+
+	var newRawDailyMap map[string]models.DailySummaryRecord
+	var newLongPeaks *models.PeriodPeaks
+	var newLongTime time.Time
+
 	if s.db != nil {
 		// 24h series uses raw telemetry replay (with 12h warm-up lookback) so rapid
 		// 15-second BMS Charge-FET body-diode drops & Boost collapses are captured accurately,
@@ -77,21 +101,35 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 		// 7d series uses fast SQLite 15m buckets replayed through LFPTracker.
 		points7d = s.buildBucketedSeriesFromDB(referenceTime.Add(-7*24*time.Hour), referenceTime, 15*time.Minute, "Mon 15:04")
 
-		start365 := referenceTime.AddDate(-1, 0, -2)
+		loc := referenceTime.Location()
+		startToday := time.Date(referenceTime.Year(), referenceTime.Month(), referenceTime.Day(), 0, 0, 0, 0, loc)
 		endNow := referenceTime.Add(24 * time.Hour)
-		if m, err := s.queryDailyAggregates(start365, endNow); err == nil && len(m) > 0 {
-			dailyMap = m
-		}
-		// Align the last 7 days' AvgBatterySOC in dailyMap with calibrated LFP SOC from points7d.
-		calibrateDailySOCFromSeries(dailyMap, points7d)
 
-		// Recompute 30d, 90d, 180d, 365d only if older than 10 minutes (or on cold start)
-		if s.cachedHistory != nil && len(s.cachedHistory.Points30d) > 0 && referenceTime.Sub(s.cachedLongHistoryTime) < 10*time.Minute {
-			points30d = s.cachedHistory.Points30d
-			points90d = s.cachedHistory.Points90d
-			points180d = s.cachedHistory.Points180d
-			points365d = s.cachedHistory.Points365d
+		if longCacheValid {
+			// Reuse cached 365-day daily aggregates and refresh only Yesterday+Today (~10ms).
+			dailyMap = make(map[string]models.DailySummaryRecord, len(prevDailyMap)+2)
+			for k, v := range prevDailyMap {
+				dailyMap[k] = v
+			}
+			if recentDaily, err := s.queryDailyAggregates(startToday.AddDate(0, 0, -1), endNow); err == nil {
+				for k, v := range recentDaily {
+					dailyMap[k] = v
+				}
+			}
+			points30d = prevHistory.Points30d
+			points90d = prevHistory.Points90d
+			points180d = prevHistory.Points180d
+			points365d = prevHistory.Points365d
 		} else {
+			start365 := referenceTime.AddDate(-1, 0, -2)
+			if m, err := s.queryDailyAggregates(start365, endNow); err == nil && len(m) > 0 {
+				newRawDailyMap = m
+				dailyMap = make(map[string]models.DailySummaryRecord, len(m))
+				for k, v := range m {
+					dailyMap[k] = v
+				}
+			}
+
 			start30d := referenceTime.Add(-30 * 24 * time.Hour)
 			points30d = s.buildBucketedSeriesFromDB(start30d, referenceTime, 3*time.Hour, "Jan 02 15:04")
 
@@ -104,8 +142,11 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 			start365d := referenceTime.Add(-365 * 24 * time.Hour)
 			points365d = s.buildBucketedSeriesFromDB(start365d, referenceTime, 24*time.Hour, "Jan 02")
 
-			s.cachedLongHistoryTime = referenceTime
+			newLongTime = referenceTime
 		}
+
+		// Align the last 7 days' AvgBatterySOC in dailyMap with calibrated LFP SOC from points7d.
+		calibrateDailySOCFromSeries(dailyMap, points7d)
 	} else {
 		// Fallback to JSONL file if database was empty or not ready
 		records := s.readAllTelemetryRecords()
@@ -176,10 +217,19 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 		startToday := time.Date(referenceTime.Year(), referenceTime.Month(), referenceTime.Day(), 0, 0, 0, 0, loc)
 		pToday := s.queryPeakRecord(startToday, referenceTime, referenceTime)
 		pWeek := s.queryPeakRecord(referenceTime.Add(-7*24*time.Hour), referenceTime, referenceTime)
-		pMonth := s.queryPeakRecord(referenceTime.Add(-30*24*time.Hour), referenceTime, referenceTime)
-		pQuarter := s.queryPeakRecord(referenceTime.Add(-90*24*time.Hour), referenceTime, referenceTime)
-		pHalfYear := s.queryPeakRecord(referenceTime.Add(-180*24*time.Hour), referenceTime, referenceTime)
-		pYear := s.queryPeakRecord(referenceTime.Add(-365*24*time.Hour), referenceTime, referenceTime)
+
+		var pMonth, pQuarter, pHalfYear, pYear models.PeakRecord
+		if longCacheValid {
+			pMonth = prevLongPeaks.Month
+			pQuarter = prevLongPeaks.Quarter
+			pHalfYear = prevLongPeaks.HalfYear
+			pYear = prevLongPeaks.Year
+		} else {
+			pMonth = s.queryPeakRecord(referenceTime.Add(-30*24*time.Hour), referenceTime, referenceTime)
+			pQuarter = s.queryPeakRecord(referenceTime.Add(-90*24*time.Hour), referenceTime, referenceTime)
+			pHalfYear = s.queryPeakRecord(referenceTime.Add(-180*24*time.Hour), referenceTime, referenceTime)
+			pYear = s.queryPeakRecord(referenceTime.Add(-365*24*time.Hour), referenceTime, referenceTime)
+		}
 
 		alignPeak := func(broader, narrower *models.PeakRecord) {
 			if broader.Voltage < narrower.Voltage {
@@ -208,6 +258,10 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 			HalfYear: pHalfYear,
 			Year:     pYear,
 		}
+		if !longCacheValid {
+			copied := *peaks
+			newLongPeaks = &copied
+		}
 	}
 
 	resp := &models.HistoryResponse{
@@ -228,8 +282,20 @@ func (s *Storage) GetHistory(referenceTime time.Time) (*models.HistoryResponse, 
 		Peaks:       peaks,
 	}
 
+	// Publish freshly built cache under a microsecond write lock.
+	s.mu.Lock()
 	s.cachedHistory = resp
 	s.cachedHistoryTime = referenceTime
+	if !longCacheValid && s.db != nil {
+		s.cachedLongHistoryTime = newLongTime
+		if newRawDailyMap != nil {
+			s.cachedDailyMap = newRawDailyMap
+		}
+		if newLongPeaks != nil {
+			s.cachedLongPeaks = newLongPeaks
+		}
+	}
+	s.mu.Unlock()
 	return resp, nil
 }
 
@@ -737,9 +803,6 @@ func (s *Storage) build7dSeries(records []models.Telemetry, now time.Time) []mod
 
 // GetRecentTelemetry retrieves recent telemetry records and computes a minute-by-minute downsampled summary.
 func (s *Storage) GetRecentTelemetry(minutes int, referenceTime time.Time) (*models.RecentHistoryResponse, []models.Telemetry, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if minutes <= 0 {
 		minutes = 60
 	}

@@ -239,7 +239,11 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 			cleared = true
 		}
 		// (b) Resting body-diode drop disappeared (voltage snapped back up >= 0.45V with no solar).
+		// Require PV < 15V on both samples so daytime cloud dips transitioning through Deactivated
+		// with active PV (e.g. 12.2V MPPT -> 13.0V Deactivated at 35.9V PV -> 14.1V Boost) do not
+		// falsely clear and reset bms_cutoff_since.
 		if !cleared && tr.hasPrev && isResting && isRestingSample(&tr.prev) &&
+			t.PVVoltage < 15.0 && tr.prev.PVVoltage < 15.0 &&
 			rawDt > 0 && rawDt <= cutoffStepMaxGap && (t.BatteryVoltage-tr.prev.BatteryVoltage) >= cutoffDiodeDropMinV {
 			cleared = true
 		}

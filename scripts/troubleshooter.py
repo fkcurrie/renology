@@ -2,7 +2,7 @@
 """
 scripts/troubleshooter.py - Autonomous Troubleshooting Engine & agy Invocation Orchestrator
 Monitors Renology BLE poller, SQLite database, Weather station, and Kiosk display hourly.
-Autonomously resolves defects, collaborates with agy/gemini-3.8-flash-high for deep reasoning,
+Autonomously resolves defects, collaborates with agy/gemini-4-argon for deep reasoning,
 and delivers structured incident alerts to frank@sfle.ca if physical intervention is needed.
 """
 
@@ -82,6 +82,31 @@ def repair_weather_station_push(station_ip="192.168.0.176", target_ip="192.168.0
         return False, f"TCP 45000 command failed: {e}"
 
 
+def get_systemd_unit_states(unit_name):
+    """Returns (ActiveState, SubState) for a systemd --user unit."""
+    try:
+        res = subprocess.run(
+            ["systemctl", "--user", "show", "-p", "ActiveState", "-p", "SubState", "--value", unit_name],
+            capture_output=True, text=True, timeout=5
+        )
+        lines = [line.strip() for line in res.stdout.splitlines() if line.strip()]
+        active = lines[0] if len(lines) > 0 else "unknown"
+        sub = lines[1] if len(lines) > 1 else "unknown"
+        return active, sub
+    except Exception:
+        return "unknown", "unknown"
+
+
+def wait_for_renology_healthy(attempts=15, interval_s=3):
+    """Polls check_renology_pillar() until PASS or timeout."""
+    for _ in range(attempts):
+        time.sleep(interval_s)
+        check = health_check.check_renology_pillar()
+        if check.get("status") == "PASS":
+            return True, check
+    return False, None
+
+
 def attempt_remediation(audit):
     """
     Executes targeted, safe self-healing actions based on identified anomalies.
@@ -115,23 +140,30 @@ def attempt_remediation(audit):
 
     # 2. Renology Daemon / Poller Remediation
     if not p_ren["running"] or not p_ren["api_healthy"]:
-        log("Renology poller process dead or API unreachable. Attempting service restart...")
-        res = subprocess.run(["systemctl", "--user", "restart", "renology.service"], capture_output=True, text=True)
-        if res.returncode != 0:
-            # Fallback to direct background launch if unit not active yet
-            cmd = ["/home/fcurrie/Projects/renology/renology", "-mac", "60:98:66:F9:84:D6", "-interval", "15", "-out", "./data", "-http", ":8080"]
-            subprocess.Popen(cmd, cwd=str(BASE_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            actions_taken.append("Spawned renology binary directly")
-        else:
-            actions_taken.append("Restarted renology.service via systemctl")
-        # Allow sufficient time for BLE scan, GATT handshake, and first telemetry poll (typically 12-18s)
-        log("Waiting for Renology daemon to establish BLE link and post initial telemetry...")
-        for _ in range(12):
-            time.sleep(2)
-            check = health_check.check_renology_pillar()
-            if check.get("status") == "PASS":
+        active_state, sub_state = get_systemd_unit_states("renology.service")
+        recovered = False
+        if active_state == "activating" or sub_state in ("start-pre", "start", "auto-restart"):
+            log(f"renology.service is already starting/restarting ({active_state}/{sub_state}); waiting up to 45s before restarting...")
+            recovered, check = wait_for_renology_healthy(attempts=15, interval_s=3)
+            if recovered:
+                log(f"Renology daemon finished startup and verified healthy ({check.get('api_response_ms')}ms, {check.get('battery_soc')}% SOC).")
+                actions_taken.append(f"Waited for in-progress renology.service startup ({active_state}/{sub_state}); verified healthy")
+
+        if not recovered:
+            log("Renology poller process dead or API unreachable. Attempting service restart...")
+            res = subprocess.run(["systemctl", "--user", "restart", "renology.service"], capture_output=True, text=True)
+            if res.returncode != 0:
+                # Fallback to direct background launch if unit not active yet
+                cmd = ["/home/fcurrie/Projects/renology/renology", "-mac", "60:98:66:F9:84:D6", "-interval", "15", "-out", "./data", "-http", ":8080"]
+                subprocess.Popen(cmd, cwd=str(BASE_DIR), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                actions_taken.append("Spawned renology binary directly")
+            else:
+                actions_taken.append("Restarted renology.service via systemctl")
+            # Allow up to 45s for HTTP binding, BLE scan, GATT handshake, and first telemetry poll
+            log("Waiting for Renology daemon to establish BLE link and post initial telemetry...")
+            ok, check = wait_for_renology_healthy(attempts=15, interval_s=3)
+            if ok:
                 log(f"Renology daemon established BLE link and verified healthy ({check.get('api_response_ms')}ms, {check.get('battery_soc')}% SOC).")
-                break
 
     # 3. Renology Telemetry Stalled (>180s old)
     elif p_ren.get("age_seconds") and p_ren["age_seconds"] > 180.0:
@@ -144,12 +176,9 @@ def attempt_remediation(audit):
         subprocess.run(["systemctl", "--user", "restart", "renology.service"], capture_output=True)
         actions_taken.append(f"Cycled Bluetooth radio and restarted renology.service (stalled telemetry was {p_ren['age_seconds']}s old)")
         log("Waiting for Renology daemon to establish BLE link post-radio-reset...")
-        for _ in range(12):
-            time.sleep(2)
-            check = health_check.check_renology_pillar()
-            if check.get("status") == "PASS":
-                log(f"Renology daemon reconnected and verified healthy ({check.get('battery_soc')}% SOC).")
-                break
+        ok, check = wait_for_renology_healthy(attempts=15, interval_s=3)
+        if ok:
+            log(f"Renology daemon reconnected and verified healthy ({check.get('battery_soc')}% SOC).")
 
     # 4. Kiosk Display Remediation
     if not p_kio["running"] and p_kio["display_present"]:
@@ -170,10 +199,10 @@ def attempt_remediation(audit):
 def invoke_agy_troubleshooter(audit, actions_taken):
     """
     Invokes the agy CLI with the specialized renology-troubleshooter agent
-    using model gemini-3.8-flash-high to perform autonomous investigation.
+    using model gemini-4-argon to perform autonomous investigation.
     Falls back to structured synthetic root cause analysis if CLI outputs empty response.
     """
-    log("Invoking agy with gemini-3.8-flash-high for autonomous deep troubleshooting...")
+    log("Invoking agy with gemini-4-argon for autonomous deep troubleshooting...")
     prompt = f"""[AUTOMATED AUDIT ESCALATION]
 The Renology Solar & Weather autonomous watcher detected an operational anomaly that standard heuristics could not fully resolve.
 
@@ -548,8 +577,17 @@ def run_hourly_inspection(force_alert=False):
     log(f"Self-healing could not resolve {len(active_critical_issues)} issue(s). Escalating to AI agent...")
     agy_diag = invoke_agy_troubleshooter(post_audit, actions_taken)
 
-    # Dispatch email notification to Frank
-    send_escalation_alert(post_audit, actions_taken, agy_diag)
+    # Re-audit after AI diagnostics so a transient recovery during agy execution
+    # never sends a false CRITICAL email for a system that is already healthy.
+    final_audit = health_check.run_comprehensive_audit()
+    record_heartbeat(final_audit["overall_status"], final_audit["issues"])
+    final_critical = [i for i in final_audit["issues"] if "thermal warm" not in i]
+    if not force_alert and (final_audit["overall_status"] == "HEALTHY" or not final_critical):
+        log("System recovered during AI diagnostics; suppressing stale escalation email.")
+        return 0
+
+    # Dispatch email notification to Frank using the latest verified audit state
+    send_escalation_alert(final_audit, actions_taken, agy_diag)
     record_incident_alert()
     return 1
 
