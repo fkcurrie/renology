@@ -171,8 +171,9 @@ func (tr *LFPTracker) Observe(t *Telemetry) {
 		ts = time.Now()
 	}
 
-	// Track daily Wh reset and incremental energy inflow.
-	day := ts.Format("2006-01-02")
+	// Track daily Wh reset and incremental energy inflow in cottage local time
+	// so UTC-deserialised samples never roll over early at 19:00 EST / 20:00 EDT.
+	day := ts.In(lfpTorontoLoc).Format("2006-01-02")
 	if tr.lastDay != "" && tr.lastDay != day {
 		tr.realChargeTodayWh = 0
 		tr.lastWhToday = 0
@@ -618,6 +619,14 @@ func isOpenCircuitFloatSample(t *Telemetry) bool {
 	return strings.EqualFold(strings.TrimSpace(t.ChargingStatus), "Floating")
 }
 
+var lfpTorontoLoc = func() *time.Location {
+	loc, err := time.LoadLocation("America/Toronto")
+	if err != nil || loc == nil {
+		return time.UTC
+	}
+	return loc
+}()
+
 func hasTempContext(t *Telemetry) bool {
-	return t.BatteryTemperatureC != 0 || t.ControllerTemperatureC != 0 || t.MACAddress != ""
+	return t.BatteryTemperatureC != 0 || t.ControllerTemperatureC != 0
 }

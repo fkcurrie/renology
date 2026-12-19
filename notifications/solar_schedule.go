@@ -129,19 +129,20 @@ func (e *Engine) updateRollupTelemetryLocked(t *models.Telemetry) {
 	if t == nil || t.BatteryVoltage <= 0.1 {
 		return
 	}
+	effSOC, _ := t.EffectiveBatterySOC()
 	d := &e.daily
 	if !d.hasTelemetry {
 		d.hasTelemetry = true
-		d.minSOC = t.BatterySOC
-		d.maxSOC = t.BatterySOC
+		d.minSOC = effSOC
+		d.maxSOC = effSOC
 		d.minBattV = t.BatteryVoltage
 		d.maxBattV = t.BatteryVoltage
 	} else {
-		if t.BatterySOC < d.minSOC {
-			d.minSOC = t.BatterySOC
+		if effSOC < d.minSOC {
+			d.minSOC = effSOC
 		}
-		if t.BatterySOC > d.maxSOC {
-			d.maxSOC = t.BatterySOC
+		if effSOC > d.maxSOC {
+			d.maxSOC = effSOC
 		}
 		if t.BatteryVoltage < d.minBattV {
 			d.minBattV = t.BatteryVoltage
@@ -354,7 +355,11 @@ func (e *Engine) buildSunupNotificationLocked(now time.Time, sun *models.SunTime
 		fmt.Sprintf("Daylight: %s–%s (%s)", sunriseStr, sunsetStr, sun.DayLength),
 	}
 	if t := e.latestTelemetry; t != nil && t.BatteryVoltage > 0.1 {
-		battPart := fmt.Sprintf("Battery: %d%% (%.1fV)", t.BatterySOC, t.BatteryVoltage)
+		effSOC, isLFP := t.EffectiveBatterySOC()
+		battPart := fmt.Sprintf("Battery: %d%% (%.1fV)", effSOC, t.BatteryVoltage)
+		if isLFP {
+			battPart = fmt.Sprintf("Battery: ~%d%% LFP (%.1fV)", effSOC, t.BatteryVoltage)
+		}
 		if t.PVVoltage > 1.0 {
 			battPart += fmt.Sprintf(" · Array %.1fV", t.PVVoltage)
 		}

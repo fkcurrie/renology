@@ -507,6 +507,9 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 		if isLFP {
 			socLabel = fmt.Sprintf("~%d%% LFP (Rover %d%%)", effSOC, t.BatterySOC)
 		}
+		// Voltage thresholds are primary for LiFePO4; keep Pct checks against Rover's
+		// calibrated 0-100% scale so 12.8V (~15% LFP) warns instead of jumping straight
+		// to critical, and 13.2V (~22% LFP) doesn't spuriously fire battery_low.
 		isCrit := t.BatterySOC <= cfg.LowBatteryCritPct || (cfg.LowBatteryCritV > 0 && t.BatteryVoltage <= cfg.LowBatteryCritV)
 		isWarn := t.BatterySOC <= cfg.LowBatteryWarnPct || (cfg.LowBatteryWarnV > 0 && t.BatteryVoltage <= cfg.LowBatteryWarnV)
 		isRecovered := t.BatterySOC >= cfg.LowBatteryWarnPct+5 && (cfg.BatteryRecoveryV <= 0 || t.BatteryVoltage >= cfg.BatteryRecoveryV)
@@ -611,9 +614,9 @@ func (e *Engine) EvaluateTelemetry(ctx context.Context, t *models.Telemetry) []N
 	}
 
 	// 2. LiFePO4 Freeze Guard with 2°C recovery hysteresis.
-	// Require populated temperature telemetry (either non-zero sensor reading or a real BLE MAC)
-	// so minimal stub records without temp fields do not falsely trigger 0°C alerts.
-	hasTempTelemetry := t.BatteryTemperatureC != 0 || t.ControllerTemperatureC != 0 || t.MACAddress != ""
+	// Require populated non-zero temperature telemetry so unattached/zeroed RTS
+	// probes on real BLE frames do not falsely trigger critical 0°C freeze alarms.
+	hasTempTelemetry := t.BatteryTemperatureC != 0 || t.ControllerTemperatureC != 0
 	if hasTempTelemetry && t.BatteryVoltage > 5.0 {
 		battTemp := t.BatteryTemperatureC
 		activelyCharging := t.PVPower > 5 || t.BatteryCurrent > 0.2

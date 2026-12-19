@@ -310,6 +310,7 @@ func (r *Relay) HandleIngress(ctx context.Context, reader io.Reader) error {
 	r.hasInit = false
 	r.initSegment = nil
 	r.lastFragment = nil
+	r.ringBuffer = nil
 	r.mu.Unlock()
 
 	defer func() {
@@ -360,10 +361,22 @@ func (r *Relay) HandleIngress(ctx context.Context, reader io.Reader) error {
 		r.mu.Lock()
 		r.bytesStreamed += int64(len(boxData))
 
+		const (
+			maxInitBufBytes = 2 * 1024 * 1024
+			maxMoofBufBytes = 4 * 1024 * 1024
+		)
 		switch boxType {
 		case "ftyp":
+			if len(initBuf)+len(boxData) > maxInitBufBytes {
+				r.mu.Unlock()
+				return fmt.Errorf("fMP4 init segment exceeded %d bytes", maxInitBufBytes)
+			}
 			initBuf = append(initBuf, boxData...)
 		case "moov":
+			if len(initBuf)+len(boxData) > maxInitBufBytes {
+				r.mu.Unlock()
+				return fmt.Errorf("fMP4 init segment exceeded %d bytes", maxInitBufBytes)
+			}
 			initBuf = append(initBuf, boxData...)
 			r.initSegment = make([]byte, len(initBuf))
 			copy(r.initSegment, initBuf)
@@ -381,6 +394,10 @@ func (r *Relay) HandleIngress(ctx context.Context, reader io.Reader) error {
 			}
 
 		case "moof":
+			if len(boxData) > maxMoofBufBytes {
+				r.mu.Unlock()
+				return fmt.Errorf("fMP4 moof exceeded %d bytes", maxMoofBufBytes)
+			}
 			currentMoof = boxData
 
 		case "mdat":
@@ -400,14 +417,18 @@ func (r *Relay) HandleIngress(ctx context.Context, reader io.Reader) error {
 					data:      fragment,
 				})
 
-				// Prune fragments older than ringDuration (e.g. 60s)
+				// Prune fragments older than ringDuration and compact backing array
+				// so evicted byte slices are eligible for GC immediately.
 				cutoff := now.Add(-r.ringDuration)
 				startIdx := 0
 				for startIdx < len(r.ringBuffer) && r.ringBuffer[startIdx].timestamp.Before(cutoff) {
 					startIdx++
 				}
 				if startIdx > 0 {
-					r.ringBuffer = r.ringBuffer[startIdx:]
+					remaining := len(r.ringBuffer) - startIdx
+					copy(r.ringBuffer, r.ringBuffer[startIdx:])
+					clear(r.ringBuffer[remaining:])
+					r.ringBuffer = r.ringBuffer[:remaining]
 				}
 
 				// Broadcast complete fragment to all active subscribers
@@ -422,8 +443,16 @@ func (r *Relay) HandleIngress(ctx context.Context, reader io.Reader) error {
 
 		default:
 			if !r.hasInit {
+				if len(initBuf)+len(boxData) > maxInitBufBytes {
+					r.mu.Unlock()
+					return fmt.Errorf("fMP4 init segment exceeded %d bytes", maxInitBufBytes)
+				}
 				initBuf = append(initBuf, boxData...)
 			} else if len(currentMoof) > 0 {
+				if len(currentMoof)+len(boxData) > maxMoofBufBytes {
+					r.mu.Unlock()
+					return fmt.Errorf("fMP4 moof exceeded %d bytes", maxMoofBufBytes)
+				}
 				currentMoof = append(currentMoof, boxData...)
 			}
 		}

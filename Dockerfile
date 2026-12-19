@@ -33,7 +33,6 @@ RUN mkdir -p /app/data && chown -R renology:renology /app
 USER renology:renology
 
 ENV PORT=8080
-ENV GIN_MODE=release
 ENV TZ=America/Toronto
 EXPOSE 8080
 

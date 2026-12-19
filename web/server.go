@@ -288,6 +288,10 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	if cached != nil {
 		cp := *cached
+		if cached.ControllerProfile != nil {
+			profCopy := *cached.ControllerProfile
+			cp.ControllerProfile = &profCopy
+		}
 		cp.PopulateLFPSOC()
 		_ = json.NewEncoder(w).Encode(&cp)
 		return
@@ -300,12 +304,15 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 
 	latest, err := s.config.Storage.GetLatest()
 	if err != nil {
-		// If no record written yet, return default standby payload
-		latest = &models.Telemetry{
-			Timestamp:      time.Now(),
-			DeviceName:     "Searching for Renogy Controller...",
-			ChargingStatus: "Standby",
-		}
+		// Return 503 until the first real BLE telemetry sample arrives so downstream
+		// consumers (e.g. Anran) never mistake a standby 0% SOC placeholder for empty.
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"status":          "initializing",
+			"device_name":     "Searching for Renogy Controller...",
+			"charging_status": "Standby",
+		})
+		return
 	}
 	latest.PopulateLFPSOC()
 
@@ -504,7 +511,6 @@ func (s *Server) handleWeather(w http.ResponseWriter, r *http.Request) {
 // handlePushTelemetry ingests live telemetry and weather pushed from the edge Surface Go 2.
 func (s *Server) handlePushTelemetry(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	if r.Method != http.MethodPost {
 		http.Error(w, `{"error":"POST method required"}`, http.StatusMethodNotAllowed)

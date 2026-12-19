@@ -195,7 +195,7 @@ func (s *FirestoreStore) PruneNotifications(ctx context.Context, now time.Time) 
 func (s *FirestoreStore) pruneNotifications(ctx context.Context, refNow time.Time, keepID string) error {
 	iter := s.client.Collection(fsNotificationsCollection).
 		OrderBy("timestamp", firestore.Desc).
-		Limit(500).
+		Limit(MaxStoredAlerts * 5).
 		Documents(ctx)
 	defer iter.Stop()
 

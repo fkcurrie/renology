@@ -161,7 +161,9 @@
       }).format(new Date());
     }
   }
-  setInterval(updateClock, 1000);
+  setInterval(() => {
+    if (!document.hidden && !isKioskAsleep) updateClock();
+  }, 1000);
   updateClock();
 
   // --- High-DPI & Responsive Canvas Scaling ---
@@ -3977,7 +3979,12 @@
     });
   }
 
-  window.addEventListener('resize', redrawAll);
+  // Debounce canvas redraws during window resizes.
+  let resizeTimer = null;
+  window.addEventListener('resize', () => {
+    if (resizeTimer) clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(redrawAll, 120);
+  });
 
   // --- Initial Launch ---
   redrawAll();
@@ -3985,9 +3992,9 @@
   fetchHistory();
   fetchWeather();
 
-  // Polling loops: 5s for live controller status (matches BLE loop), 10s for weather, 60s for historical aggregation
-  let statusInterval = setInterval(fetchStatus, 5000);
-  let weatherInterval = setInterval(fetchWeather, 10000);
+  // Polling loops aligned to the 15s BLE cadence (saves Surface Go 2 CPU & thermals).
+  let statusInterval = setInterval(fetchStatus, 15000);
+  let weatherInterval = setInterval(fetchWeather, 15000);
   let historyInterval = setInterval(fetchHistory, 60000);
 
   // Surface Go 2 Power Optimization: Pause polling when screen is sleeping or tab is hidden

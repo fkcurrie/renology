@@ -88,7 +88,8 @@ def check_renology_pillar():
             if resp.status == 200:
                 pillar["api_healthy"] = True
                 data = json.loads(resp.read().decode("utf-8"))
-                pillar["battery_soc"] = data.get("battery_soc_percent")
+                lfp_soc = data.get("battery_lfp_soc_percent")
+                pillar["battery_soc"] = lfp_soc if lfp_soc is not None else data.get("battery_soc_percent")
                 pillar["pv_watts"] = data.get("pv_power_w")
                 pillar["charging_status"] = data.get("charging_status")
             else:

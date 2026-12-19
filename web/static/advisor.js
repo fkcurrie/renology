@@ -124,7 +124,7 @@
     if (btn) btn.addEventListener('click', triggerAdvisorRun);
     fetchAdvisor();
     setInterval(() => {
-      if (!document.hidden) fetchAdvisor();
+      if (!document.hidden && !window.isKioskAsleep) fetchAdvisor();
     }, REFRESH_MS);
   });
 })();
