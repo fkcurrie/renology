@@ -169,7 +169,7 @@ func (p *Pipeline) BuildGStreamerArgs() []string {
 		videoSrc = fmt.Sprintf("libcamerasrc camera-name='%s' ! video/x-raw,width=%d,height=%d,framerate=%d/1",
 			gstCamName, p.config.Width, p.config.Height, p.config.Framerate)
 
-		case SourceV4L2:
+	case SourceV4L2:
 		dev := p.config.DevicePath
 		if dev == "" {
 			dev = "/dev/video0"

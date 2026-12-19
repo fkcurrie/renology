@@ -176,4 +176,3 @@ func TestGetRecentTelemetry(t *testing.T) {
 		t.Errorf("Expected non-empty MinutePoints")
 	}
 }
-

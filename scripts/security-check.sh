@@ -33,7 +33,8 @@ if [[ -n "${IMAGE_TAG}" ]]; then
   SCAN_DIR="${ROOT_DIR}/.trivy_tmp_scan"
   mkdir -p "${SCAN_DIR}"
   trap 'rm -rf "${SCAN_DIR}"' EXIT
-  docker save "${IMAGE_TAG}" -o "${SCAN_DIR}/image.tar"
+  docker save "${IMAGE_TAG}" > "${SCAN_DIR}/image.tar"
+  chmod 0644 "${SCAN_DIR}/image.tar"
   trivy image --input "${SCAN_DIR}/image.tar" --scanners vuln --severity CRITICAL,HIGH --exit-code 1 --no-progress
 else
   echo "==> [3/3] Skipping container image scan (pass --image <tag> to scan built image)."
