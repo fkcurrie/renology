@@ -1,0 +1,19 @@
+[Unit]
+Description=Daily GCP Cloud Cost & Free-Tier Guardrail (Renology & ANRAN)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/fcurrie/Projects/renology
+Environment=HOME=/home/fcurrie
+Environment=PYTHONUNBUFFERED=1
+Environment=PATH=/home/fcurrie/.local/bin:/usr/local/bin:/usr/bin:/bin:/snap/bin
+ExecStart=/usr/bin/python3 /home/fcurrie/Projects/renology/scripts/cloud_cost_guardrail.py
+StandardOutput=journal
+StandardError=journal
+Nice=15
+IOSchedulingClass=idle
+MemoryHigh=128M
+MemoryMax=256M
+TimeoutStartSec=180

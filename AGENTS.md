@@ -363,6 +363,12 @@ Off-grid solar installations are frequently situated behind mobile cellular hots
   RENOLOGY_CLOUD_TOKEN=<secret-token>
   ```
 
+### 6.4 Cloud Cost & Free-Tier Guardrails (~CA$0/month Target)
+- **Zero Background Long-Polling on Cloud Run**: Never hold open polling requests (`GET /api/camera/wait-request` or similar) against Cloud Run. Under request-based billing, a 25 s long-poll loop pins 1 vCPU at 100% (~CA$99/month). Always keep `camera.EdgeWorker` in passive push-triggered mode (`SetPushTriggered(true)`), waking via `"camera_action": "start"` inside the 2 ms `POST /api/telemetry/push` response, and keep `handleCameraWaitRequest` permanently non-blocking (`0s` timeout, enforced by unit tests).
+- **Low-Cost Cloud Run Profile**: Always deploy with `--memory=256Mi --cpu=1 --no-cpu-boost --min-instances=0 --max-instances=2 --no-allow-unauthenticated --iap`. Keep `-cloud-interval` at `>= 30s` (separate from local 15 s BLE polling) so combined Cloud Run usage stays well below the 180,000 vCPU-s/month Always-Free tier.
+- **Vertex AI Advisor Discipline (`gca-gke-2025`)**: Routine runs use `gemini-4-argon` (`LOW` thinking), overnight idle cadence stretches to 4 h (`21:00–06:59` local unless a new fault or ≥5% SOC drop occurs), and `gemini-4-neon HIGH` is reserved strictly for the once-daily 07:00 briefing or newly appearing fault codes (24 h dedup per persistent fault).
+- **Ongoing Watchdog**: `scripts/cloud_cost_guardrail.py` runs daily via `cloud-cost-guardrail.timer` on `amd-r9-ubuntu` and emails `frank@sfle.ca` immediately if projected Cloud Run usage exceeds 50% of the free tier, any long-poll reappears, Artifact Registry exceeds 500 MB, GCS exceeds 2 GiB, or Vertex AI calls spike.
+
 ---
 
 ## 7. Advanced Telemetry & Visual Features Reference

@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily 07:15 GCP Cloud Cost & Free-Tier Guardrail Timer (Renology & ANRAN)
+ConditionUser=!root
+
+[Timer]
+OnCalendar=*-*-* 07:15:00
+RandomizedDelaySec=120s
+Persistent=true
+Unit=cloud-cost-guardrail.service
+
+[Install]
+WantedBy=timers.target
