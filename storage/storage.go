@@ -37,6 +37,7 @@ type Storage struct {
 	lfpTracker            *models.LFPTracker
 	lastSavedTrackerState models.LFPTrackerState
 	lastSavedTrackerAt    time.Time
+	lastLatestWriteAt     time.Time
 	onSave                func(*models.Telemetry)
 }
 
@@ -208,12 +209,16 @@ func (s *Storage) Save(t *models.Telemetry) error {
 	}
 	f.Close()
 
-	// 3. Atomically update latest_status.json
-	prettyJSON, err := json.MarshalIndent(t, "", "  ")
-	if err == nil {
-		tmpLatest := s.latestPath + ".tmp"
-		if err := os.WriteFile(tmpLatest, prettyJSON, 0600); err == nil {
-			_ = os.Rename(tmpLatest, s.latestPath)
+	// 3. Atomically update latest_status.json (throttled to at most once/min to cut NVMe rename wear).
+	if s.lastLatestWriteAt.IsZero() || time.Since(s.lastLatestWriteAt) >= time.Minute {
+		prettyJSON, err := json.MarshalIndent(t, "", "  ")
+		if err == nil {
+			tmpLatest := s.latestPath + ".tmp"
+			if err := os.WriteFile(tmpLatest, prettyJSON, 0600); err == nil {
+				if os.Rename(tmpLatest, s.latestPath) == nil {
+					s.lastLatestWriteAt = time.Now()
+				}
+			}
 		}
 	}
 

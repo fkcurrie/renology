@@ -23,9 +23,9 @@ STATE_FILE = DATA_DIR / "sunset_state.json"
 WEATHER_URL = "http://localhost:8088/api/weather/current"
 DEFAULT_RECIPIENT = "frank@sfle.ca"
 
-# Approximate Ontario coordinates (America/Toronto timezone)
-LATITUDE = 44.5
-LONGITUDE = -78.5
+# Dorset, Ontario coordinates (America/Toronto timezone)
+LATITUDE = 45.2447
+LONGITUDE = -78.8950
 
 
 def get_sunset_time_today():

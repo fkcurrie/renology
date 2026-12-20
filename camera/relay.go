@@ -334,14 +334,21 @@ func (r *Relay) HandleIngress(ctx context.Context, reader io.Reader) error {
 	var initBuf []byte
 	var currentMoof []byte
 
-	// Background worker to monitor stopChan or context
+	// Background worker to monitor stopChan or context and unblock readBox by
+	// closing reader if it implements io.Closer (e.g. http.Request.Body).
 	stopDone := make(chan struct{})
 	defer close(stopDone)
 	go func() {
 		select {
 		case <-ctx.Done():
+			if cl, ok := reader.(io.Closer); ok {
+				_ = cl.Close()
+			}
 		case <-r.stopChan:
 			log.Println("[Camera Relay] Stopping ingress stream due to inactivity.")
+			if cl, ok := reader.(io.Closer); ok {
+				_ = cl.Close()
+			}
 		case <-stopDone:
 		}
 	}()

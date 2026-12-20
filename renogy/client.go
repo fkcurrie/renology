@@ -36,20 +36,21 @@ type Client struct {
 	config  ClientConfig
 	adapter *bluetooth.Adapter
 
-	mu                sync.Mutex
-	device            *bluetooth.Device
-	writeChar         *bluetooth.DeviceCharacteristic
-	notifyChar        *bluetooth.DeviceCharacteristic
-	cachedModel       string
-	cachedRatedVolt   int
-	cachedRatedAmp    int
-	cachedBatteryType string
-	cachedProfile     *models.ControllerChargeProfile
-	latestTelem       *models.Telemetry
-	respChan          chan []byte
-	chunkBuffer       []byte
-	expectedLen       int
-	isConnected       bool
+	mu                  sync.Mutex
+	device              *bluetooth.Device
+	writeChar           *bluetooth.DeviceCharacteristic
+	notifyChar          *bluetooth.DeviceCharacteristic
+	cachedModel         string
+	cachedRatedVolt     int
+	cachedRatedAmp      int
+	cachedBatteryType   string
+	cachedProfile       *models.ControllerChargeProfile
+	staticInfoAttempted bool
+	latestTelem         *models.Telemetry
+	respChan            chan []byte
+	chunkBuffer         []byte
+	expectedLen         int
+	isConnected         bool
 }
 
 const interFrameDelay = 100 * time.Millisecond
@@ -155,7 +156,14 @@ func (c *Client) scanForDevice(ctx context.Context, timeout time.Duration) (blue
 	go func() {
 		err := c.adapter.Scan(func(ad *bluetooth.Adapter, result bluetooth.ScanResult) {
 			mac := result.Address.String()
-			if strings.EqualFold(mac, c.config.TargetMAC) || strings.HasPrefix(result.LocalName(), "BT-TH-") {
+			// Match TargetMAC strictly when configured so we never attach to a neighbour's BT-TH-* dongle.
+			match := false
+			if c.config.TargetMAC != "" {
+				match = strings.EqualFold(mac, c.config.TargetMAC)
+			} else {
+				match = strings.HasPrefix(result.LocalName(), "BT-TH-")
+			}
+			if match {
 				_ = ad.StopScan()
 				select {
 				case foundChan <- result:
@@ -342,16 +350,20 @@ func (c *Client) handleIncomingChunk(chunk []byte) {
 
 // sendModbusQuery sends a Modbus read request and waits for the reassembled response.
 func (c *Client) sendModbusQuery(ctx context.Context, startReg, numRegs uint16, timeout time.Duration) ([]byte, error) {
-	// Respect hardware inter-frame pacing gap (t3.5 silence) before sending
-	time.Sleep(interFrameDelay)
+	// Respect hardware inter-frame pacing gap (t3.5 silence) while honouring ctx cancellation.
+	select {
+	case <-time.After(interFrameDelay):
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
 
 	req := modbus.BuildReadRequest(c.config.DeviceID, startReg, numRegs)
 
-	// Flush any stale responses
+	// Flush stale responses and reset reassembly buffer atomically under c.mu.
+	c.mu.Lock()
 	for len(c.respChan) > 0 {
 		<-c.respChan
 	}
-	c.mu.Lock()
 	c.chunkBuffer = c.chunkBuffer[:0]
 	c.expectedLen = 0
 	writeChar := c.writeChar
@@ -637,8 +649,11 @@ func (c *Client) pollOnce(ctx context.Context, deviceName, mac string, rssi int)
 		RSSI:       rssi,
 	}
 
-	// 1. One-time hardware detection: ratings, model, and battery chemistry
-	if c.cachedModel == "" {
+	// 1. One-time hardware detection: ratings, model, and battery chemistry.
+	// Guard with staticInfoAttempted so a fringe-RSSI failure on connect doesn't
+	// hammer registers 10/12/0xE002-0xE014 on every single 15s poll.
+	if !c.staticInfoAttempted {
+		c.staticInfoAttempted = true
 		// Register 10 (0x000A): System Ratings (1 word)
 		if resp, err := c.sendModbusQuery(ctx, 10, 1, 2*time.Second); err == nil {
 			if v, a, err := ParseSystemRatings(resp); err == nil {
@@ -766,6 +781,7 @@ func (c *Client) Disconnect() {
 
 	c.writeChar = nil
 	c.isConnected = false
+	c.staticInfoAttempted = false
 	c.chunkBuffer = c.chunkBuffer[:0]
 	c.expectedLen = 0
 
