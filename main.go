@@ -43,6 +43,7 @@ func main() {
 	rawOutput := flag.Bool("raw", false, "When using -recent, print individual raw samples instead of minute aggregates")
 	cloudURL := flag.String("cloud-url", "", "Remote Cloud Run URL to push live telemetry to (e.g. https://solar.sfle.ca)")
 	cloudToken := flag.String("cloud-token", "", "Token for authenticating cloud push requests")
+	cloudIntervalSec := flag.Int("cloud-interval", 30, "Cloud Run telemetry push interval in seconds (or RENOLOGY_CLOUD_INTERVAL_SEC)")
 	saKeyFile := flag.String("sa-key", "", "Path to GCP Service Account JSON key for IAP JWT pushes (or RENOLOGY_SA_KEY_FILE)")
 	cloudRelay := flag.Bool("cloud-relay", false, "Run in Cloud Run relay mode (ingests telemetry pushes, serves kiosk)")
 	batteryAh := flag.Int("battery-ah", models.DefaultBatteryCapacityAh, "Nominal 12.8V LiFePO4 battery bank capacity in Ah (or RENOLOGY_BATTERY_AH)")
@@ -59,6 +60,15 @@ func main() {
 		}
 	}
 	models.SetDefaultBankCapacityAh(*batteryAh)
+
+	if envCloudInt := os.Getenv("RENOLOGY_CLOUD_INTERVAL_SEC"); envCloudInt != "" {
+		if v, err := strconv.Atoi(strings.TrimSpace(envCloudInt)); err == nil && v >= 5 {
+			*cloudIntervalSec = v
+		}
+	}
+	if *cloudIntervalSec < 5 {
+		*cloudIntervalSec = 5
+	}
 
 	// Support Google Cloud Run PORT environment variable
 	if envPort := os.Getenv("PORT"); envPort != "" {
@@ -207,31 +217,38 @@ func main() {
 		}()
 	}
 
-	// 2. Start Cloud Pusher if configured
-	if *cloudURL != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			startCloudPusher(ctx, *cloudURL, *cloudToken, cloudTransport, store, time.Duration(*pollSec)*time.Second, *verbose)
-		}()
-	}
-
-	// 2b. Start Edge Camera Worker if not running in cloud relay mode
+	// 2. Start Edge Camera Worker if not running in cloud relay mode
+	var cameraWorker *camera.EdgeWorker
 	if !*cloudRelay {
 		targetURL := *cloudURL
 		if targetURL == "" && *httpAddr != "" {
 			targetURL = "http://localhost" + *httpAddr
 		}
 		if targetURL != "" {
+			cameraWorker = camera.NewEdgeWorker(targetURL, *cloudToken, nil)
+			cameraWorker.SetTransport(cloudTransport)
+			if *cloudURL != "" {
+				// Cloud Run mode: wake camera via camera_action returned by POST /api/telemetry/push
+				// rather than polling /api/camera/wait-request (keeps Cloud Run within free tier).
+				cameraWorker.SetPushTriggered(true)
+			}
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
 				time.Sleep(1 * time.Second)
-				worker := camera.NewEdgeWorker(targetURL, *cloudToken, nil)
-				worker.SetTransport(cloudTransport)
-				worker.Start(ctx)
+				cameraWorker.Start(ctx)
 			}()
 		}
+	}
+
+	// 2b. Start Cloud Pusher if configured
+	if *cloudURL != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pushInterval := time.Duration(*cloudIntervalSec) * time.Second
+			startCloudPusher(ctx, *cloudURL, *cloudToken, cloudTransport, store, pushInterval, *verbose, cameraWorker)
+		}()
 	}
 
 	// 3. Run Poller or Web-Only Mode
@@ -521,8 +538,9 @@ func printRecentReport(dataDir string, minutes int, raw bool) {
 }
 
 // startCloudPusher runs a resilient background worker that pushes live telemetry,
-// weather readings, and historical curves to Cloud Run.
-func startCloudPusher(ctx context.Context, cloudURL, token string, transport http.RoundTripper, store *storage.Storage, interval time.Duration, verbose bool) {
+// weather readings, and historical curves to Cloud Run, and triggers the edge
+// camera worker whenever Cloud Run reports an active viewer in the push response.
+func startCloudPusher(ctx context.Context, cloudURL, token string, transport http.RoundTripper, store *storage.Storage, interval time.Duration, verbose bool, cameraWorker *camera.EdgeWorker) {
 	cloudURL = strings.TrimRight(cloudURL, "/")
 	pushURL := cloudURL + "/api/telemetry/push"
 	httpClient := &http.Client{
@@ -554,9 +572,9 @@ func startCloudPusher(ctx context.Context, cloudURL, token string, transport htt
 				wResp.Body.Close()
 			}
 
-			// Periodically include 24h & 7d history snapshot (every 6th poll, e.g. ~30s, or on startup)
+			// Include multi-timespan history on first push and every 3rd push (~90s at 30s cadence)
 			var hist *models.HistoryResponse
-			if historyCounter%6 == 0 {
+			if historyCounter%3 == 0 {
 				if h, err := store.GetHistory(time.Now()); err == nil {
 					hist = h
 				}
@@ -605,10 +623,21 @@ func startCloudPusher(ctx context.Context, cloudURL, token string, transport htt
 				}
 				continue
 			}
-			resp.Body.Close()
 			if resp.StatusCode != http.StatusOK {
+				resp.Body.Close()
 				log.Printf("[Cloud Pusher] Remote returned status %d (raw=%dB wire=%dB history=%v)", resp.StatusCode, len(bodyBytes), len(sendBytes), hist != nil)
+				continue
 			}
+			var pushResp struct {
+				Status       string `json:"status"`
+				CameraAction string `json:"camera_action"`
+			}
+			if err := json.NewDecoder(io.LimitReader(resp.Body, 16*1024)).Decode(&pushResp); err == nil {
+				if pushResp.CameraAction == "start" && cameraWorker != nil {
+					cameraWorker.Trigger()
+				}
+			}
+			resp.Body.Close()
 		}
 	}
 }

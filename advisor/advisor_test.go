@@ -76,7 +76,7 @@ func TestEngineAdviseGeminiAndSafetyFloor(t *testing.T) {
 	}
 
 	soc20 := 20
-	// 11:00 local -> routine hourly run -> gemini-4-argon MEDIUM, AND SOC=20% safety floor must clamp SURPLUS -> CONSERVE!
+	// 11:00 local -> routine hourly run -> gemini-4-argon LOW, AND SOC=20% safety floor must clamp SURPLUS -> CONSERVE!
 	in := AdvisorInput{
 		Now: time.Date(2026, 12, 7, 11, 0, 0, 0, loc),
 		Telemetry: &models.Telemetry{
@@ -89,7 +89,7 @@ func TestEngineAdviseGeminiAndSafetyFloor(t *testing.T) {
 	}
 
 	rep := eng.Advise(context.Background(), in)
-	if rep.Source != "gemini" || !strings.Contains(seenModel, "gemini-4-argon") || seenLevel != "MEDIUM" {
+	if rep.Source != "gemini" || !strings.Contains(seenModel, "gemini-4-argon") || seenLevel != "LOW" {
 		t.Fatalf("unexpected gemini route: source=%s model=%s level=%s", rep.Source, seenModel, seenLevel)
 	}
 	if rep.PowerMode != "CONSERVE" {
@@ -102,10 +102,29 @@ func TestEngineAdviseGeminiAndSafetyFloor(t *testing.T) {
 		t.Fatalf("unexpected token counts: %+v", rep)
 	}
 
-	// 07:05 local -> daily morning strategic briefing -> gemini-4-neon HIGH!
+	// 07:05 local -> daily morning strategic briefing -> gemini-4-neon HIGH (once per day)!
 	in.Now = time.Date(2026, 12, 7, 7, 5, 0, 0, loc)
 	_ = eng.Advise(context.Background(), in)
 	if !strings.Contains(seenModel, "gemini-4-neon") || seenLevel != "HIGH" {
 		t.Fatalf("expected 07:00 briefing to use gemini-4-neon HIGH, got model=%s level=%s", seenModel, seenLevel)
+	}
+	// Second run in the same 07:xx hour must not re-invoke Neon HIGH.
+	in.Now = time.Date(2026, 12, 7, 7, 45, 0, 0, loc)
+	_ = eng.Advise(context.Background(), in)
+	if !strings.Contains(seenModel, "gemini-4-argon") || seenLevel != "LOW" {
+		t.Fatalf("expected duplicate 07:xx run to stay on gemini-4-argon LOW, got model=%s level=%s", seenModel, seenLevel)
+	}
+
+	// Persistent non-zero fault code must escalate to Neon HIGH only once per 24h, not hourly.
+	in.Now = time.Date(2026, 12, 7, 13, 0, 0, 0, loc)
+	in.Telemetry.FaultCode = 4
+	_ = eng.Advise(context.Background(), in)
+	if !strings.Contains(seenModel, "gemini-4-neon") || seenLevel != "HIGH" {
+		t.Fatalf("expected first occurrence of FaultCode=4 to use gemini-4-neon HIGH, got model=%s level=%s", seenModel, seenLevel)
+	}
+	in.Now = time.Date(2026, 12, 7, 14, 0, 0, 0, loc)
+	_ = eng.Advise(context.Background(), in)
+	if !strings.Contains(seenModel, "gemini-4-argon") || seenLevel != "LOW" {
+		t.Fatalf("expected persistent FaultCode=4 on next hour to use gemini-4-argon LOW, got model=%s level=%s", seenModel, seenLevel)
 	}
 }

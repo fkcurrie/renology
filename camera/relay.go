@@ -174,16 +174,21 @@ func (r *Relay) GetStatus() RelayStatus {
 	}
 }
 
-// WaitForStreamRequest is called by the Edge worker (via long-polling).
-// It blocks until at least one viewer requests the camera, or until timeout.
-func (r *Relay) WaitForStreamRequest(ctx context.Context, timeout time.Duration) bool {
-	// First check if viewers are already waiting
+// HasActiveViewers reports whether at least one viewer is currently waiting or watching.
+func (r *Relay) HasActiveViewers() bool {
 	r.mu.RLock()
-	viewers := r.activeViewers
-	r.mu.RUnlock()
+	defer r.mu.RUnlock()
+	return r.activeViewers > 0
+}
 
-	if viewers > 0 {
+// WaitForStreamRequest checks whether at least one viewer is waiting for the camera.
+// When timeout <= 0, it returns immediately without holding an HTTP request open.
+func (r *Relay) WaitForStreamRequest(ctx context.Context, timeout time.Duration) bool {
+	if r.HasActiveViewers() {
 		return true
+	}
+	if timeout <= 0 {
+		return false
 	}
 
 	timer := time.NewTimer(timeout)

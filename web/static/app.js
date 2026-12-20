@@ -3992,10 +3992,13 @@
   fetchHistory();
   fetchWeather();
 
-  // Polling loops aligned to the 15s BLE cadence (saves Surface Go 2 CPU & thermals).
-  let statusInterval = setInterval(fetchStatus, 15000);
-  let weatherInterval = setInterval(fetchWeather, 15000);
-  let historyInterval = setInterval(fetchHistory, 60000);
+  // Polling loops aligned to the 15s BLE / 30s Cloud Run cadence (saves Cloud Run free tier & Surface Go 2 thermals).
+  const STATUS_POLL_MS = 15000;
+  const WEATHER_POLL_MS = 30000;
+  const HISTORY_POLL_MS = 60000;
+  let statusInterval = setInterval(fetchStatus, STATUS_POLL_MS);
+  let weatherInterval = setInterval(fetchWeather, WEATHER_POLL_MS);
+  let historyInterval = setInterval(fetchHistory, HISTORY_POLL_MS);
 
   // Surface Go 2 Power Optimization: Pause polling when screen is sleeping or tab is hidden
   document.addEventListener('visibilitychange', () => {
@@ -4008,9 +4011,9 @@
         fetchStatus();
         fetchWeather();
         fetchHistory();
-        if (!statusInterval) statusInterval = setInterval(fetchStatus, 5000);
-        if (!weatherInterval) weatherInterval = setInterval(fetchWeather, 10000);
-        if (!historyInterval) historyInterval = setInterval(fetchHistory, 60000);
+        if (!statusInterval) statusInterval = setInterval(fetchStatus, STATUS_POLL_MS);
+        if (!weatherInterval) weatherInterval = setInterval(fetchWeather, WEATHER_POLL_MS);
+        if (!historyInterval) historyInterval = setInterval(fetchHistory, HISTORY_POLL_MS);
       }
     }
   });
@@ -4043,9 +4046,9 @@
     if (!isKioskAsleep) return;
     isKioskAsleep = false;
     document.body.classList.remove('screen-asleep');
-    if (!statusInterval) statusInterval = setInterval(fetchStatus, 5000);
-    if (!weatherInterval) weatherInterval = setInterval(fetchWeather, 10000);
-    if (!historyInterval) historyInterval = setInterval(fetchHistory, 60000);
+    if (!statusInterval) statusInterval = setInterval(fetchStatus, STATUS_POLL_MS);
+    if (!weatherInterval) weatherInterval = setInterval(fetchWeather, WEATHER_POLL_MS);
+    if (!historyInterval) historyInterval = setInterval(fetchHistory, HISTORY_POLL_MS);
     if (window.RenologyNotifications) window.RenologyNotifications.setAsleep(false);
     if (window.RenologyPowerFlow) window.RenologyPowerFlow.setAsleep(false);
     fetchStatus();

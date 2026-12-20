@@ -97,8 +97,9 @@ gcloud beta run deploy "${SERVICE_NAME}" \
     --no-allow-unauthenticated \
     --use-http2 \
     --set-env-vars "RENOLOGY_CLOUD_TOKEN=${SYNC_TOKEN},GOOGLE_CLOUD_PROJECT=${PROJECT_ID},RENOLOGY_DASHBOARD_URL=${DASHBOARD_URL}" \
-    --memory 512Mi \
+    --memory 256Mi \
     --cpu 1 \
+    --no-cpu-boost \
     --min-instances 0 \
     --max-instances 2
 

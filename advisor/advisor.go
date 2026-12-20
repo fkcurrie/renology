@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/oauth2"
@@ -61,7 +62,7 @@ type AdvisorInput struct {
 }
 
 // Engine invokes Vertex AI Gemini 4.0 (or deterministic offline fallback) to
-// produce hourly EnergyAdvisorReports.
+// produce EnergyAdvisorReports with cost-aware model selection.
 type Engine struct {
 	projectID   string
 	argonModel  string
@@ -70,6 +71,12 @@ type Engine struct {
 	client      *http.Client
 	forecastURL string
 	loc         *time.Location
+
+	mu                sync.Mutex
+	lastBriefingDate  string
+	lastNeonFaultCode uint32
+	lastNeonFaultAt   time.Time
+	lastNeonDayAnomAt time.Time
 }
 
 type quotaProjectTransport struct {
@@ -175,14 +182,14 @@ func (e *Engine) Advise(ctx context.Context, in AdvisorInput) models.EnergyAdvis
 		return fallback
 	}
 
-	useNeon := shouldUseNeon(in, e.loc)
+	useNeon := e.shouldUseNeon(in)
 	model := e.argonModel
-	thinkingLevel := "MEDIUM"
-	maxOut := 1536
+	thinkingLevel := "LOW"
+	maxOut := 1024
 	if useNeon {
 		model = e.neonModel
 		thinkingLevel = "HIGH"
-		maxOut = 4096
+		maxOut = 3072
 	}
 
 	prompt := buildAdvisorPrompt(in, e.loc)
@@ -217,23 +224,44 @@ func effectiveSOC(t *models.Telemetry) int {
 	return soc
 }
 
-func shouldUseNeon(in AdvisorInput, loc *time.Location) bool {
+func (e *Engine) shouldUseNeon(in AdvisorInput) bool {
+	loc := e.loc
 	if loc == nil {
 		loc = time.UTC
 	}
-	local := in.Now.In(loc)
-	// Daily morning strategic briefing at 07:00–07:59 local time.
-	if local.Hour() == 7 {
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	local := now.In(loc)
+	todayKey := local.Format("2006-01-02")
+
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	// 1. Once-daily morning strategic briefing at 07:00–07:59 local time.
+	if local.Hour() == 7 && e.lastBriefingDate != todayKey {
+		e.lastBriefingDate = todayKey
 		return true
 	}
 	if in.Telemetry != nil {
+		// 2. Escalate to Neon HIGH only on a newly appearing fault code (or once per 24h
+		//    while the same fault persists) to avoid hourly Neon loops during winter cutoffs.
 		if in.Telemetry.FaultCode != 0 {
-			return true
+			if in.Telemetry.FaultCode != e.lastNeonFaultCode || now.Sub(e.lastNeonFaultAt) >= 24*time.Hour {
+				e.lastNeonFaultCode = in.Telemetry.FaultCode
+				e.lastNeonFaultAt = now
+				return true
+			}
+		} else {
+			e.lastNeonFaultCode = 0
 		}
-		// High daylight irradiance (>= 200 W/m2) with near-zero PV and no cold BMS cutoff -> suspect snow/fault.
+		// 3. High daylight irradiance (>= 200 W/m2) with near-zero PV and no cold BMS cutoff -> suspect snow/fault
+		//    (rate-limited to at most once every 6 hours).
 		if in.Weather != nil && in.Weather.SolarWM2 != nil && *in.Weather.SolarWM2 >= 200 &&
 			in.Telemetry.PVPower < 10 && !in.Telemetry.BMSChargeCutoff &&
-			effectiveSOC(in.Telemetry) < 92 {
+			effectiveSOC(in.Telemetry) < 92 && now.Sub(e.lastNeonDayAnomAt) >= 6*time.Hour {
+			e.lastNeonDayAnomAt = now
 			return true
 		}
 	}

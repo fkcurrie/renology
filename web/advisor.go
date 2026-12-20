@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	advisorInterval      = 60 * time.Minute
-	advisorMinRunGap     = 45 * time.Second
-	advisorMaxReportSize = 64 * 1024
+	advisorInterval          = 60 * time.Minute
+	advisorOvernightInterval = 4 * time.Hour
+	advisorMinRunGap         = 45 * time.Second
+	advisorMaxReportSize     = 64 * 1024
 )
 
 func (s *Server) registerAdvisorRoutes(mux *http.ServeMux) {
@@ -81,14 +82,55 @@ func (s *Server) startAdvisorLoop(ctx context.Context) {
 
 	ticker := time.NewTicker(advisorInterval)
 	defer ticker.Stop()
+	loc, locErr := time.LoadLocation("America/Toronto")
+	if locErr != nil {
+		loc = time.Local
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if s.shouldSkipOvernightAdvisorTick(loc) {
+				continue
+			}
 			s.runAdvisorCycle(ctx, "hourly")
 		}
 	}
+}
+
+// shouldSkipOvernightAdvisorTick stretches overnight (21:00–06:59 local) Vertex AI
+// advisor cadence to every 4 hours when battery SOC and fault code have not changed,
+// cutting idle overnight token spend while still waking immediately on new faults or drops.
+func (s *Server) shouldSkipOvernightAdvisorTick(loc *time.Location) bool {
+	hour := time.Now().In(loc).Hour()
+	if hour >= 7 && hour < 21 {
+		return false
+	}
+	s.mu.RLock()
+	lastRun := s.lastAdvisorRun
+	lastFault := s.lastAdvisorFaultCode
+	lastSOC := s.lastAdvisorSOC
+	latest := s.cachedLatest
+	s.mu.RUnlock()
+
+	if lastRun.IsZero() || time.Since(lastRun) >= advisorOvernightInterval {
+		return false
+	}
+	if latest != nil {
+		if latest.FaultCode != 0 && latest.FaultCode != lastFault {
+			return false
+		}
+		soc, _ := latest.EffectiveBatterySOC()
+		diff := soc - lastSOC
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff >= 5 {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) collectAdvisorInput(ctx context.Context) advisor.AdvisorInput {
@@ -204,6 +246,11 @@ func (s *Server) runAdvisorCycle(ctx context.Context, trigger string) models.Ene
 	cp := rep
 	s.cachedAdvisor = &cp
 	s.lastAdvisorRun = time.Now()
+	if in.Telemetry != nil {
+		s.lastAdvisorFaultCode = in.Telemetry.FaultCode
+		soc, _ := in.Telemetry.EffectiveBatterySOC()
+		s.lastAdvisorSOC = soc
+	}
 	s.mu.Unlock()
 
 	s.saveAdvisorToDisk(rep)

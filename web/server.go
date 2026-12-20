@@ -66,6 +66,8 @@ type Server struct {
 	cachedPanelScanImage []byte
 	cachedAdvisor        *models.EnergyAdvisorReport
 	lastAdvisorRun       time.Time
+	lastAdvisorFaultCode uint32
+	lastAdvisorSOC       int
 	advisorEngine        *advisor.Engine
 	cameraRelay          *camera.Relay
 	eventStore           *camera.EventStore
@@ -594,16 +596,23 @@ func (s *Server) handlePushTelemetry(w http.ResponseWriter, r *http.Request) {
 
 	// Evaluate power, battery, freeze, fault, link-recovery, and solar schedule alerts
 	if s.notifier != nil {
+		s.notifier.RecordCameraHeartbeat(r.Context())
 		s.notifier.UpdateContext(payload.Telemetry, payload.History, payload.Weather)
 		if payload.Telemetry != nil {
 			s.notifier.EvaluateTelemetry(r.Context(), payload.Telemetry)
 		}
 	}
 
+	cameraAction := "idle"
+	if s.cameraRelay != nil && s.cameraRelay.HasActiveViewers() {
+		cameraAction = "start"
+	}
+
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
-		"status":      "ok",
-		"received_at": time.Now().Format(time.RFC3339),
+		"status":        "ok",
+		"received_at":   time.Now().Format(time.RFC3339),
+		"camera_action": cameraAction,
 	})
 }
 
@@ -785,7 +794,10 @@ func (s *Server) handleCameraTicket(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleCameraWaitRequest is long-polled by the edge worker to wait for active viewers.
+// handleCameraWaitRequest performs an immediate, non-blocking check for active
+// viewers. Long-polling (25s) is permanently disabled so Cloud Run request-based
+// billing is never pinned at 100% vCPU utilisation; edge workers instead wake
+// via camera_action returned in POST /api/telemetry/push responses.
 func (s *Server) handleCameraWaitRequest(w http.ResponseWriter, r *http.Request) {
 	if !s.requireCloudTokenAuth(r) {
 		http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
@@ -796,11 +808,7 @@ func (s *Server) handleCameraWaitRequest(w http.ResponseWriter, r *http.Request)
 		s.notifier.RecordCameraHeartbeat(r.Context())
 	}
 
-	// Disable HTTP write timeout for long polling
-	rc := http.NewResponseController(w)
-	_ = rc.SetWriteDeadline(time.Time{})
-
-	shouldStream := s.cameraRelay.WaitForStreamRequest(r.Context(), 25*time.Second)
+	shouldStream := s.cameraRelay.WaitForStreamRequest(r.Context(), 0)
 	if shouldStream {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
