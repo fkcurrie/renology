@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -126,5 +127,84 @@ func TestEngineAdviseGeminiAndSafetyFloor(t *testing.T) {
 	_ = eng.Advise(context.Background(), in)
 	if !strings.Contains(seenModel, "gemini-4-argon") || seenLevel != "LOW" {
 		t.Fatalf("expected persistent FaultCode=4 on next hour to use gemini-4-argon LOW, got model=%s level=%s", seenModel, seenLevel)
+	}
+}
+
+func TestEngineNeonRolling24hCapPersistsAcrossRestarts(t *testing.T) {
+	var seenModel string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenModel = r.URL.Path
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"candidates": [{"content": {"parts": [{"text": "{\"power_mode\":\"SURVIVAL\",\"confidence\":\"high\",\"est_runway_hours\":1.0,\"bms_unlock_estimate\":\"Locked\",\"expected_harvest_24h_wh\":0,\"headline\":\"Test\",\"diagnosis\":\"Test\",\"anomaly_detected\":true,\"recommendations\":[],\"camera_policy\":{\"snapshot_interval_min\":60,\"allow_panorama\":false,\"allow_inspection\":false,\"allow_night_watch\":false,\"allow_bee_monitor\":false}}"}]}}],
+			"usageMetadata": {"promptTokenCount": 100, "candidatesTokenCount": 50, "thoughtsTokenCount": 10}
+		}`))
+	}))
+	defer srv.Close()
+
+	loc, _ := time.LoadLocation("America/Toronto")
+	stateFile := filepath.Join(t.TempDir(), "advisor_state.json")
+	newTestEngine := func() *Engine {
+		e := &Engine{
+			projectID:     "gca-gke-2025",
+			argonModel:    DefaultArgonModel,
+			neonModel:     DefaultNeonModel,
+			baseURL:       srv.URL,
+			client:        srv.Client(),
+			loc:           loc,
+			maxNeonPerDay: DefaultMaxNeonPerDay,
+		}
+		e.SetStatePath(stateFile)
+		return e
+	}
+
+	soc5 := 5
+	baseTime := time.Date(2026, 12, 20, 7, 10, 0, 0, loc)
+	makeInput := func(ts time.Time, fault uint32) AdvisorInput {
+		return AdvisorInput{
+			Now: ts,
+			Telemetry: &models.Telemetry{
+				BatteryLFPSOC: &soc5,
+				FaultCode:     fault,
+			},
+			Forecast: &models.SolarForecastSummary{},
+		}
+	}
+
+	// 1st Neon call: 07:10 briefing.
+	e1 := newTestEngine()
+	_ = e1.Advise(context.Background(), makeInput(baseTime, 4))
+	if !strings.Contains(seenModel, "gemini-4-neon") {
+		t.Fatalf("expected 1st call (07:10 briefing) to use neon, got %s", seenModel)
+	}
+
+	// Simulate restart with same persistent FaultCode=4 -> must NOT re-fire Neon!
+	e2 := newTestEngine()
+	_ = e2.Advise(context.Background(), makeInput(baseTime.Add(30*time.Minute), 4))
+	if !strings.Contains(seenModel, "gemini-4-argon") {
+		t.Fatalf("expected restart with same fault to stay on argon, got %s", seenModel)
+	}
+
+	// 2nd and 3rd Neon calls on genuinely new fault codes.
+	_ = e2.Advise(context.Background(), makeInput(baseTime.Add(time.Hour), 5))
+	if !strings.Contains(seenModel, "gemini-4-neon") {
+		t.Fatalf("expected 2nd call (new FaultCode=5) to use neon, got %s", seenModel)
+	}
+	_ = e2.Advise(context.Background(), makeInput(baseTime.Add(2*time.Hour), 6))
+	if !strings.Contains(seenModel, "gemini-4-neon") {
+		t.Fatalf("expected 3rd call (new FaultCode=6) to use neon, got %s", seenModel)
+	}
+
+	// 4th escalation across another restart within 24h -> hard cap must clamp to argon!
+	e3 := newTestEngine()
+	_ = e3.Advise(context.Background(), makeInput(baseTime.Add(3*time.Hour), 7))
+	if !strings.Contains(seenModel, "gemini-4-argon") {
+		t.Fatalf("expected 4th escalation within 24h to be capped to argon, got %s", seenModel)
+	}
+
+	// Once 24h has elapsed since the oldest call, Neon should be allowed again.
+	_ = e3.Advise(context.Background(), makeInput(baseTime.Add(24*time.Hour+time.Minute), 7))
+	if !strings.Contains(seenModel, "gemini-4-neon") {
+		t.Fatalf("expected call after 24h window roll-off to allow neon, got %s", seenModel)
 	}
 }

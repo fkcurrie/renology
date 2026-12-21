@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -144,6 +145,11 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	}
 	if !cfg.CloudRelay {
 		s.advisorEngine = advisor.NewEngine(context.Background())
+		dir := "./data"
+		if cfg.Storage != nil && cfg.Storage.OutputDir() != "" {
+			dir = cfg.Storage.OutputDir()
+		}
+		s.advisorEngine.SetStatePath(filepath.Join(dir, "advisor_state.json"))
 	}
 	s.loadCachedAdvisorFromDisk()
 

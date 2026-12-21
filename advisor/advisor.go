@@ -30,6 +30,10 @@ const (
 	DefaultNeonModel = "gemini-4-neon"
 	// DefaultVertexProject is the shared GCP Vertex AI billing project.
 	DefaultVertexProject = "gca-gke-2025"
+	// DefaultMaxNeonPerDay caps frontier gemini-4-neon calls in any rolling
+	// 24-hour window (including across service restarts).
+	DefaultMaxNeonPerDay = 3
+	neonWindowDuration   = 24 * time.Hour
 
 	// Baseline continuous draw estimate on the 12V cottage bank (Surface Go 2 +
 	// Starlink/router/inverter idle draw) used for runway estimates when no
@@ -73,10 +77,74 @@ type Engine struct {
 	loc         *time.Location
 
 	mu                sync.Mutex
+	statePath         string
+	maxNeonPerDay     int
 	lastBriefingDate  string
 	lastNeonFaultCode uint32
 	lastNeonFaultAt   time.Time
 	lastNeonDayAnomAt time.Time
+	neonCallTimes     []time.Time
+}
+
+type persistedAdvisorState struct {
+	LastBriefingDate  string      `json:"last_briefing_date,omitempty"`
+	LastNeonFaultCode uint32      `json:"last_neon_fault_code,omitempty"`
+	LastNeonFaultAt   time.Time   `json:"last_neon_fault_at,omitempty"`
+	LastNeonDayAnomAt time.Time   `json:"last_neon_day_anom_at,omitempty"`
+	NeonCallTimes     []time.Time `json:"neon_call_times,omitempty"`
+}
+
+// SetStatePath configures a JSON file used to persist Neon dedup and rolling
+// 24-hour rate-limit state across service restarts.
+func (e *Engine) SetStatePath(path string) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.statePath = strings.TrimSpace(path)
+	e.loadStateLocked()
+}
+
+func (e *Engine) loadStateLocked() {
+	if e.statePath == "" {
+		return
+	}
+	raw, err := os.ReadFile(e.statePath)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	var st persistedAdvisorState
+	if err := json.Unmarshal(raw, &st); err != nil {
+		return
+	}
+	e.lastBriefingDate = st.LastBriefingDate
+	e.lastNeonFaultCode = st.LastNeonFaultCode
+	e.lastNeonFaultAt = st.LastNeonFaultAt
+	e.lastNeonDayAnomAt = st.LastNeonDayAnomAt
+	e.neonCallTimes = st.NeonCallTimes
+}
+
+func (e *Engine) saveStateLocked() {
+	if e.statePath == "" {
+		return
+	}
+	st := persistedAdvisorState{
+		LastBriefingDate:  e.lastBriefingDate,
+		LastNeonFaultCode: e.lastNeonFaultCode,
+		LastNeonFaultAt:   e.lastNeonFaultAt,
+		LastNeonDayAnomAt: e.lastNeonDayAnomAt,
+		NeonCallTimes:     e.neonCallTimes,
+	}
+	raw, err := json.MarshalIndent(st, "", "  ")
+	if err != nil {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(e.statePath), 0755)
+	tmp := e.statePath + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0600); err == nil {
+		_ = os.Rename(tmp, e.statePath)
+	}
 }
 
 type quotaProjectTransport struct {
@@ -145,11 +213,12 @@ func NewEngine(ctx context.Context) *Engine {
 	}
 
 	return &Engine{
-		projectID:  projectID,
-		argonModel: argonModel,
-		neonModel:  neonModel,
-		client:     hc,
-		loc:        loc,
+		projectID:     projectID,
+		argonModel:    argonModel,
+		neonModel:     neonModel,
+		client:        hc,
+		loc:           loc,
+		maxNeonPerDay: DefaultMaxNeonPerDay,
 	}
 }
 
@@ -239,10 +308,36 @@ func (e *Engine) shouldUseNeon(in AdvisorInput) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
+	maxNeon := e.maxNeonPerDay
+	if maxNeon <= 0 {
+		maxNeon = DefaultMaxNeonPerDay
+	}
+	cutoff := now.Add(-neonWindowDuration)
+	kept := e.neonCallTimes[:0]
+	for _, ts := range e.neonCallTimes {
+		if !ts.Before(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	e.neonCallTimes = kept
+	if len(e.neonCallTimes) >= maxNeon {
+		return false
+	}
+
+	grant := func() bool {
+		e.neonCallTimes = append(e.neonCallTimes, now)
+		e.saveStateLocked()
+		return true
+	}
+
 	// 1. Once-daily morning strategic briefing at 07:00–07:59 local time.
 	if local.Hour() == 7 && e.lastBriefingDate != todayKey {
 		e.lastBriefingDate = todayKey
-		return true
+		if in.Telemetry != nil && in.Telemetry.FaultCode != 0 {
+			e.lastNeonFaultCode = in.Telemetry.FaultCode
+			e.lastNeonFaultAt = now
+		}
+		return grant()
 	}
 	if in.Telemetry != nil {
 		// 2. Escalate to Neon HIGH only on a newly appearing fault code (or once per 24h
@@ -251,10 +346,11 @@ func (e *Engine) shouldUseNeon(in AdvisorInput) bool {
 			if in.Telemetry.FaultCode != e.lastNeonFaultCode || now.Sub(e.lastNeonFaultAt) >= 24*time.Hour {
 				e.lastNeonFaultCode = in.Telemetry.FaultCode
 				e.lastNeonFaultAt = now
-				return true
+				return grant()
 			}
-		} else {
+		} else if e.lastNeonFaultCode != 0 {
 			e.lastNeonFaultCode = 0
+			e.saveStateLocked()
 		}
 		// 3. High daylight irradiance (>= 200 W/m2) with near-zero PV and no cold BMS cutoff -> suspect snow/fault
 		//    (rate-limited to at most once every 6 hours).
@@ -262,7 +358,7 @@ func (e *Engine) shouldUseNeon(in AdvisorInput) bool {
 			in.Telemetry.PVPower < 10 && !in.Telemetry.BMSChargeCutoff &&
 			effectiveSOC(in.Telemetry) < 92 && now.Sub(e.lastNeonDayAnomAt) >= 6*time.Hour {
 			e.lastNeonDayAnomAt = now
-			return true
+			return grant()
 		}
 	}
 	return false
