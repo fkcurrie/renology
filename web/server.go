@@ -492,8 +492,11 @@ func (s *Server) handleWeather(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp, err := client.Get("http://127.0.0.1:8088/api/weather/current")
-	if err != nil {
-		// If local weather service unreachable but we have cached weather, serve cached
+	if err != nil || resp.StatusCode != http.StatusOK {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		// If local weather service unreachable/non-200 but we have cached weather, serve cached
 		if cached != nil {
 			w.WriteHeader(http.StatusOK)
 			w.Write(cached)
