@@ -107,6 +107,33 @@ def wait_for_renology_healthy(attempts=15, interval_s=3):
     return False, None
 
 
+def is_bms_cutoff_stall():
+    """
+    Returns (bool, reason) when latest_status.json indicates an expected LiFePO4 BMS
+    over-discharge or charge-cutoff shutdown rather than a stuck BLE stack.
+    """
+    status_path = DATA_DIR / "latest_status.json"
+    if not status_path.exists():
+        return False, ""
+    try:
+        with open(status_path, "r", encoding="utf-8") as f:
+            st = json.load(f)
+        fault = int(st.get("fault_code") or 0)
+        batt_v = float(st.get("battery_voltage_v") or 0.0)
+        lfp_soc = st.get("battery_lfp_soc_percent")
+        cutoff = bool(st.get("bms_charge_cutoff"))
+        anchor_v = float(st.get("resting_anchor_v") or 0.0)
+        if fault & 1:
+            return True, f"BMS over-discharge fault active (fault_code={fault}, batt={batt_v:.2f}V)"
+        if cutoff and lfp_soc == 0:
+            return True, f"BMS charge cutoff active at 0% LFP SOC (anchor={anchor_v:.2f}V)"
+        if 0.0 < batt_v <= 10.8:
+            return True, f"Battery at/below LFP cutoff voltage ({batt_v:.2f}V)"
+    except Exception:
+        pass
+    return False, ""
+
+
 def attempt_remediation(audit):
     """
     Executes targeted, safe self-healing actions based on identified anomalies.
@@ -167,18 +194,23 @@ def attempt_remediation(audit):
 
     # 3. Renology Telemetry Stalled (>180s old)
     elif p_ren.get("age_seconds") and p_ren["age_seconds"] > 180.0:
-        log(f"Renology telemetry stalled (age: {p_ren['age_seconds']}s). Cycling Bluetooth radio and poller...")
-        # Safe non-disruptive BLE radio reset
-        subprocess.run(["bluetoothctl", "power", "off"], capture_output=True)
-        time.sleep(2)
-        subprocess.run(["bluetoothctl", "power", "on"], capture_output=True)
-        time.sleep(2)
-        subprocess.run(["systemctl", "--user", "restart", "renology.service"], capture_output=True)
-        actions_taken.append(f"Cycled Bluetooth radio and restarted renology.service (stalled telemetry was {p_ren['age_seconds']}s old)")
-        log("Waiting for Renology daemon to establish BLE link post-radio-reset...")
-        ok, check = wait_for_renology_healthy(attempts=15, interval_s=3)
-        if ok:
-            log(f"Renology daemon reconnected and verified healthy ({check.get('battery_soc')}% SOC).")
+        bms_cutoff, cutoff_reason = is_bms_cutoff_stall()
+        if bms_cutoff:
+            log(f"Renology telemetry stalled ({p_ren['age_seconds']}s), but skipping BLE/service restart due to physical BMS state: {cutoff_reason}")
+            actions_taken.append(f"Skipped BLE reset and service restart to preserve cached metadata ({cutoff_reason})")
+        else:
+            log(f"Renology telemetry stalled (age: {p_ren['age_seconds']}s). Cycling Bluetooth radio and poller...")
+            # Safe non-disruptive BLE radio reset
+            subprocess.run(["bluetoothctl", "power", "off"], capture_output=True)
+            time.sleep(2)
+            subprocess.run(["bluetoothctl", "power", "on"], capture_output=True)
+            time.sleep(2)
+            subprocess.run(["systemctl", "--user", "restart", "renology.service"], capture_output=True)
+            actions_taken.append(f"Cycled Bluetooth radio and restarted renology.service (stalled telemetry was {p_ren['age_seconds']}s old)")
+            log("Waiting for Renology daemon to establish BLE link post-radio-reset...")
+            ok, check = wait_for_renology_healthy(attempts=15, interval_s=3)
+            if ok:
+                log(f"Renology daemon reconnected and verified healthy ({check.get('battery_soc')}% SOC).")
 
     # 4. Kiosk Display Remediation
     if not p_kio["running"] and p_kio["display_present"]:
@@ -333,7 +365,7 @@ def send_escalation_alert(audit, actions_taken, agy_diagnosis, recipient=DEFAULT
     Composes and delivers a structured executive incident notification to frank@sfle.ca.
     Uses universal, high-contrast inline styling that renders crisply in both Light and Dark mode.
     """
-    ts_str = datetime.datetime.now().strftime("%Y-%m-%d %I:%M %p EDT")
+    ts_str = datetime.datetime.now().astimezone().strftime("%Y-%m-%d %I:%M %p %Z")
     subject = f"🚨 ALERT: Renology Solar / Weather Intervention Needed ({audit['overall_status']})"
 
     issues_text = "\n".join([f"  • {issue}" for issue in audit["issues"]])
@@ -479,33 +511,37 @@ def record_heartbeat(status, issues):
         pass
 
 
+def _alert_bucket(audit):
+    issues = audit.get("issues", [])
+    if issues and all("Weather" in i or "weather" in i for i in issues):
+        return "weather"
+    if issues and all("Renology telemetry stalled" in i for i in issues):
+        return "solar_stall"
+    return None
+
+
 def should_throttle_alert(audit):
     """
-    Prevents flooding Frank's inbox every hour if the ONLY issue is stale external weather.
-    Throttles stale-weather-only alerts to once every 6 hours.
-    Always alerts immediately if solar, kiosk, or database issues occur.
+    Prevents flooding Frank's inbox every hour for persistent stale-weather or
+    prolonged Renology telemetry stalls (e.g. overnight BMS cutoff). Throttles
+    those repeat alerts to once every 6 hours while letting other critical
+    process/API/kiosk issues alert immediately.
     """
-    issues = audit.get("issues", [])
-    # Check if only issue is stale weather
-    is_weather_only = all("Weather" in i or "weather" in i for i in issues)
-
-    if not is_weather_only:
-        # Solar or other critical issues: never throttle
+    bucket = _alert_bucket(audit)
+    if bucket is None or not INCIDENT_FILE.exists():
         return False
 
-    if not INCIDENT_FILE.exists():
-        return False
-
+    key = "last_weather_alert_time" if bucket == "weather" else "last_solar_stall_alert_time"
     try:
         with open(INCIDENT_FILE, "r", encoding="utf-8") as f:
             history = json.load(f)
-        last_alert_str = history.get("last_weather_alert_time")
+        last_alert_str = history.get(key)
         if last_alert_str:
             last_dt = datetime.datetime.fromisoformat(last_alert_str)
             now = datetime.datetime.now(last_dt.tzinfo) if last_dt.tzinfo else datetime.datetime.now()
             hours_elapsed = (now - last_dt).total_seconds() / 3600.0
             if hours_elapsed < 6.0:
-                log(f"Throttling repeated stale-weather notification (last sent {hours_elapsed:.1f}h ago, throttle window is 6h).")
+                log(f"Throttling repeated {bucket} notification (last sent {hours_elapsed:.1f}h ago, throttle window is 6h).")
                 return True
     except Exception:
         pass
@@ -513,14 +549,35 @@ def should_throttle_alert(audit):
     return False
 
 
-def record_incident_alert():
+def clear_alert_throttle():
+    """Clears stall throttle timestamps once the system returns to HEALTHY."""
+    if not INCIDENT_FILE.exists():
+        return
+    try:
+        with open(INCIDENT_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        changed = False
+        for key in ("last_weather_alert_time", "last_solar_stall_alert_time"):
+            if key in data:
+                del data[key]
+                changed = True
+        if changed:
+            with open(INCIDENT_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
+    except Exception:
+        pass
+
+
+def record_incident_alert(audit=None):
     """Records timestamp of sent alert in incident_history.json."""
     try:
         data = {}
         if INCIDENT_FILE.exists():
             with open(INCIDENT_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
-        data["last_weather_alert_time"] = datetime.datetime.now().isoformat()
+        bucket = _alert_bucket(audit) if audit else "weather"
+        key = "last_solar_stall_alert_time" if bucket == "solar_stall" else "last_weather_alert_time"
+        data[key] = datetime.datetime.now().isoformat()
         with open(INCIDENT_FILE, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2)
     except Exception:
@@ -540,6 +597,7 @@ def run_hourly_inspection(force_alert=False):
 
     # If completely healthy, we are done
     if audit["overall_status"] == "HEALTHY" and not force_alert:
+        clear_alert_throttle()
         log("System is fully HEALTHY. Telemetry streaming, weather online, kiosk up. No action required.")
         return 0
 
@@ -561,6 +619,7 @@ def run_hourly_inspection(force_alert=False):
     record_heartbeat(post_audit["overall_status"], post_audit["issues"])
 
     if post_audit["overall_status"] == "HEALTHY" and not force_alert:
+        clear_alert_throttle()
         log(f"Autonomous remediation SUCCESSFUL! Resolved by: {actions_taken}")
         return 0
 
@@ -588,7 +647,7 @@ def run_hourly_inspection(force_alert=False):
 
     # Dispatch email notification to Frank using the latest verified audit state
     send_escalation_alert(final_audit, actions_taken, agy_diag)
-    record_incident_alert()
+    record_incident_alert(final_audit)
     return 1
 
 

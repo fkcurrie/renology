@@ -649,10 +649,48 @@ func (c *Client) pollOnce(ctx context.Context, deviceName, mac string, rssi int)
 		RSSI:       rssi,
 	}
 
-	// 1. One-time hardware detection: ratings, model, and battery chemistry.
-	// Guard with staticInfoAttempted so a fringe-RSSI failure on connect doesn't
-	// hammer registers 10/12/0xE002-0xE014 on every single 15s poll.
-	if !c.staticInfoAttempted {
+	// 1. Query Live Controller Telemetry FIRST (Register 256, 35 words = 70 bytes data, 75 bytes frame)
+	// so fringe-RSSI or brown-out reconnects always capture live battery/PV readings before any
+	// one-time static register queries can drop the BLE link.
+	resp, err := c.sendModbusQuery(ctx, 256, 35, 3*time.Second)
+	if err != nil {
+		// Fallback to 34 words if older controller firmware rejects 35 words
+		resp, err = c.sendModbusQuery(ctx, 256, 34, 3*time.Second)
+		if err != nil {
+			return fmt.Errorf("failed to read operational data: %w", err)
+		}
+	}
+
+	if err := ParseControllerTelemetry(resp, telem); err != nil {
+		return fmt.Errorf("failed to parse telemetry: %w", err)
+	}
+
+	// Attach any already-cached hardware metadata before persisting live telemetry immediately.
+	telem.Model = c.cachedModel
+	telem.RatedVoltageVolts = c.cachedRatedVolt
+	telem.RatedCurrentAmps = c.cachedRatedAmp
+	telem.BatteryType = c.cachedBatteryType
+	if c.cachedProfile != nil {
+		cp := *c.cachedProfile
+		telem.ControllerProfile = &cp
+	}
+
+	// 2. Save live telemetry immediately so a disconnect during static discovery never drops this record.
+	if c.config.Storage != nil {
+		if err := c.config.Storage.Save(telem); err != nil {
+			log.Printf("[Renogy] Storage save error: %v", err)
+		}
+	}
+
+	c.mu.Lock()
+	c.latestTelem = telem
+	c.mu.Unlock()
+
+	// 3. One-time hardware detection after live telemetry is safely stored.
+	// Guard with staticInfoAttempted so a fringe-RSSI failure doesn't hammer
+	// registers 10/12/0xE002-0xE014 on every 15s poll, and keep cached metadata across reconnects.
+	// Only update c.cached* here (never mutate the already-published telem pointer).
+	if !c.staticInfoAttempted && (c.cachedModel == "" || c.cachedProfile == nil || c.cachedRatedAmp == 0) {
 		c.staticInfoAttempted = true
 		// Register 10 (0x000A): System Ratings (1 word)
 		if resp, err := c.sendModbusQuery(ctx, 10, 1, 2*time.Second); err == nil {
@@ -698,42 +736,14 @@ func (c *Client) pollOnce(ctx context.Context, deviceName, mac string, rssi int)
 			}
 		}
 	}
-	telem.Model = c.cachedModel
-	telem.RatedVoltageVolts = c.cachedRatedVolt
-	telem.RatedCurrentAmps = c.cachedRatedAmp
-	telem.BatteryType = c.cachedBatteryType
-	if c.cachedProfile != nil {
-		cp := *c.cachedProfile
-		telem.ControllerProfile = &cp
-	}
 
-	// 2. Query Live Controller Telemetry (Register 256, 35 words = 70 bytes data, 75 bytes frame)
-	resp, err := c.sendModbusQuery(ctx, 256, 35, 3*time.Second)
-	if err != nil {
-		// Fallback to 34 words if older controller firmware rejects 35 words
-		resp, err = c.sendModbusQuery(ctx, 256, 34, 3*time.Second)
-		if err != nil {
-			return fmt.Errorf("failed to read operational data: %w", err)
-		}
-	}
-
-	if err := ParseControllerTelemetry(resp, telem); err != nil {
-		return fmt.Errorf("failed to parse telemetry: %w", err)
-	}
-
-	// 3. Save to local storage
-	if c.config.Storage != nil {
-		if err := c.config.Storage.Save(telem); err != nil {
-			log.Printf("[Renogy] Storage save error: %v", err)
-		}
-	}
-
-	c.mu.Lock()
-	c.latestTelem = telem
-	c.mu.Unlock()
-
-	// 4. Output summary to stdout
-	c.printTelemetrySummary(telem)
+	// 4. Output summary to stdout using a copy so published telem stays immutable.
+	summary := *telem
+	summary.Model = c.cachedModel
+	summary.RatedVoltageVolts = c.cachedRatedVolt
+	summary.RatedCurrentAmps = c.cachedRatedAmp
+	summary.BatteryType = c.cachedBatteryType
+	c.printTelemetrySummary(&summary)
 	return nil
 }
 
@@ -781,7 +791,9 @@ func (c *Client) Disconnect() {
 
 	c.writeChar = nil
 	c.isConnected = false
-	c.staticInfoAttempted = false
+	if c.cachedModel == "" || c.cachedProfile == nil || c.cachedRatedAmp == 0 {
+		c.staticInfoAttempted = false
+	}
 	c.chunkBuffer = c.chunkBuffer[:0]
 	c.expectedLen = 0
 
