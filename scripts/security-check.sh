@@ -30,8 +30,9 @@ trivy fs --scanners vuln,secret,misconfig --severity CRITICAL,HIGH --exit-code 1
 
 if [[ -n "${IMAGE_TAG}" ]]; then
   echo "==> [3/3] Running Trivy container image scan on ${IMAGE_TAG}..."
-  SCAN_DIR="${ROOT_DIR}/.trivy_tmp_scan"
-  mkdir -p "${SCAN_DIR}"
+  # Keep the temp dir under ROOT_DIR with world-readable modes so Snap-confined trivy can read image.tar.
+  SCAN_DIR="$(mktemp -d "${ROOT_DIR}/trivy_tmp_scan.XXXXXX")"
+  chmod 0755 "${SCAN_DIR}"
   trap 'rm -rf "${SCAN_DIR}"' EXIT
   docker save "${IMAGE_TAG}" > "${SCAN_DIR}/image.tar"
   chmod 0644 "${SCAN_DIR}/image.tar"

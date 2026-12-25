@@ -28,6 +28,10 @@ latest_status.json
 *.pcap
 *.tmp
 
+# Trivy temporary image scan directories
+.trivy_tmp_scan*
+trivy_tmp_scan*
+
 # Temporary test scripts
 test_*.go
 

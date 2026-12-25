@@ -10,3 +10,5 @@ renology
 __pycache__
 *.pyc
 scratch/
+.trivy_tmp_scan*
+trivy_tmp_scan*
