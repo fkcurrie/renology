@@ -17,7 +17,7 @@ COPY . .
 RUN CGO_ENABLED=1 GOOS=linux go build -ldflags="-w -s" -o /renology main.go
 
 # --- Minimal Runtime Image ---
-FROM alpine:3.23
+FROM alpine:3.25
 
 RUN apk upgrade --no-cache && apk add --no-cache 'busybox>=1.37.0-r34' 'busybox-binsh>=1.37.0-r34' 'ssl_client>=1.37.0-r34' ca-certificates tzdata
 
