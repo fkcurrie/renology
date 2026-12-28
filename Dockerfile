@@ -1,5 +1,5 @@
 # Multi-stage production Dockerfile for Renology Cloud Relay on Google Cloud Run
-FROM golang:1.26.12-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 # Install build dependencies for CGO (SQLite)
 RUN apk add --no-cache gcc musl-dev
