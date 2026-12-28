@@ -8,7 +8,7 @@ require (
 	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.37.0
 	google.golang.org/api v0.304.0
-	google.golang.org/grpc v1.84.0
+	google.golang.org/grpc v1.86.0
 	modernc.org/sqlite v1.59.0
 	tinygo.org/x/bluetooth v0.16.0
 )
