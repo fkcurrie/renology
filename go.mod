@@ -6,7 +6,7 @@ require (
 	cloud.google.com/go/firestore v1.29.2
 	github.com/SherClockHolmes/webpush-go v1.4.0
 	golang.org/x/net v0.65.0
-	golang.org/x/oauth2 v0.37.0
+	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.304.0
 	google.golang.org/grpc v1.84.0
 	modernc.org/sqlite v1.59.0
